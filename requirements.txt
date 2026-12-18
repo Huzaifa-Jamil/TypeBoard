@@ -1,0 +1,18 @@
+# TypeBoard requirements (runtime + Windows build)
+# =================================================
+# Runtime dependency ---------------------------------------------------------
+# NumPy is used only for array storage and numerical matrix operations
+# (matrix multiplication, indexing, exponentials, sums). The ANN architecture,
+# forward pass, backpropagation, Adam optimizer, tokenizer, vocabulary, expert
+# system, and graph code are all implemented in this repository.
+# No TensorFlow, PyTorch, scikit-learn, or other ML framework is required.
+numpy>=1.24,<3
+
+# Build-time dependency ------------------------------------------------------
+# PyInstaller is only needed to build the Windows executables:
+#   release/TypeBoard.exe                (one-file, windowed)
+#   release/TypeBoard_Portable/TypeBoard.exe  (one-folder portable)
+# It is not needed to run TypeBoard from source (`python main.py`).
+# The build scripts install it on demand if it is missing, and the .bat
+# wrapper runs `pip install -r requirements.txt` when checks fail.
+pyinstaller>=6.0

@@ -1,0 +1,391 @@
+# TypeBoard starter training corpus
+# =================================
+# Provenance: hand-written educational sentences created for this project.
+# License/usage: original project content; free to edit and extend locally.
+# Scope: small everyday English corpus for demonstrating the ANN training
+# pipeline. It is intentionally modest and is NOT a production language model
+# corpus. One or more sentences may appear on each line; lines beginning with
+# '#' are comments and are ignored by the trainer.
+
+# Greetings and polite conversation
+Hello, how are you doing today?
+Good morning, I hope you are having a nice day.
+Good afternoon, it is a pleasure to meet you.
+Good evening, thank you for joining us.
+Hi there, it is great to see you again.
+Hello friend, how was your weekend?
+Nice to meet you, my name is Alex.
+How have you been lately?
+I am fine, thank you for asking.
+I am doing well, how about you?
+Not too bad, thanks for asking.
+It is good to see you today.
+It was really nice talking with you.
+Thank you very much for your help.
+Thank you for your time and support.
+You are very welcome, I am happy to help.
+Please let me know if you need anything else.
+I really appreciate your kind words.
+That is very kind of you to say.
+I am sorry for the late reply.
+No problem, take your time.
+Excuse me, could you help me for a moment?
+Sure, I would be glad to help you.
+Of course, I can help you with that.
+That sounds great, thank you.
+That sounds like a good plan to me.
+I agree with you on that point.
+I think you are right about this.
+Let me think about that for a minute.
+I will see you later this afternoon.
+See you tomorrow morning at the office.
+Have a wonderful day ahead.
+Have a great evening with your family.
+Take care and stay safe.
+Talk to you again soon.
+It was a pleasure working with you.
+
+# Daily routine and home
+I wake up early every morning.
+I get out of bed at seven o'clock.
+I brush my teeth and wash my face.
+Then I make a cup of hot coffee.
+I usually eat breakfast in the kitchen.
+My mother makes bread for the family.
+I leave the house at eight in the morning.
+I walk to the bus stop near my home.
+The bus arrives at the corner of the street.
+I arrive at work before nine o'clock.
+I check my email and start my work.
+At noon I eat lunch with my friends.
+I go home in the evening after work.
+After dinner I read a book on the sofa.
+I watch a short movie with my family.
+I go to bed around ten at night.
+The house is quiet when everyone is asleep.
+The children play in the garden after school.
+My brother cleans his room on Saturday morning.
+My sister helps our mother cook dinner.
+We sit together and talk about our day.
+The dog sleeps near the door in the afternoon.
+The cat likes to sit by the window.
+The kitchen table is clean and ready for dinner.
+The living room has a large blue sofa.
+There is a small plant next to the window.
+The door is open, so please come inside.
+Please close the window because it is cold outside.
+The light in the hallway is very bright.
+I need to buy some milk and bread today.
+We need more rice and vegetables for dinner.
+I will clean the kitchen after breakfast.
+Can you please take out the trash?
+The laundry is dry now, so I can fold it.
+I put the clean clothes in the closet.
+My father waters the plants every morning.
+My family eats dinner together every night.
+We often visit our grandparents on Sunday.
+Their house is near a beautiful green park.
+
+# Work, school, and study
+I have an important meeting this afternoon.
+Our team is working on a new project.
+The manager will review the report tomorrow.
+Please send me the latest version of the file.
+I attached the document to my last email.
+Can you please check the numbers in the report?
+We need to finish this task before Friday.
+The meeting starts at ten in the morning.
+I will call the client after lunch.
+Let us discuss this question at the meeting.
+I think we should try a different plan.
+This is a very good idea for the project.
+Our teacher gave us a new assignment today.
+I need to study for the math exam.
+The class begins at nine o'clock sharp.
+The students are reading a chapter together.
+I learned a lot from the lecture today.
+Please open your book to page fifty.
+The answer to the question is on the board.
+I finished my homework before dinner.
+We worked in small groups during the lesson.
+The library is quiet in the early morning.
+I borrowed three books from the school library.
+The science experiment was very interesting.
+We wrote a short report about the results.
+The teacher explained the lesson very clearly.
+I have a question about the last problem.
+Could you please explain that again?
+The exam will cover the first five chapters.
+I studied hard and passed the test.
+She is a student at the local university.
+He works as a software engineer in the city.
+She has a busy day at the office.
+The office is on the third floor of the building.
+My computer is running a bit slow today.
+I need to save my work before I close the program.
+The presentation went well and everyone seemed happy.
+We finished the project ahead of schedule.
+The customer asked for a small change.
+Please review the plan and share your feedback.
+I will send the invitation to everyone on the team.
+
+# Food, shopping, and restaurants
+We had rice and chicken for dinner last night.
+This soup is hot and tastes very good.
+Could I have a glass of water, please?
+I would like a cup of tea with milk.
+The bread from that bakery is always fresh.
+Please buy some apples and bananas at the store.
+The market is open until eight in the evening.
+How much does this bag cost?
+That shirt is too small for me.
+Do you have this jacket in a larger size?
+I am looking for a warm coat for winter.
+This is a great price for a good product.
+Can I pay by card or should I use cash?
+I will pay with my card, thank you.
+Please keep the receipt in a safe place.
+The restaurant is busy on Friday nights.
+We ordered a large pizza to share.
+The pasta was delicious and the service was fast.
+Could we have the bill, please?
+The coffee shop around the corner is open late.
+I like to drink tea in the morning.
+The fruit is fresh and sweet this season.
+We need to buy some food for the weekend.
+The supermarket is next to the bank.
+I put the vegetables in the basket.
+She cooked a simple meal for her friends.
+The cake looks beautiful on the table.
+Would you like some more bread?
+Yes, thank you, I would love some more.
+The kitchen smells wonderful right now.
+We should try that new cafe by the river.
+
+# Weather, time, and seasons
+The weather is beautiful and sunny today.
+It is very cold outside this morning.
+Please wear a warm coat before you leave.
+It looks like it is going to rain soon.
+Take an umbrella with you just in case.
+The rain stopped and the sky is clear now.
+The sun will set at six this evening.
+The wind is strong near the river today.
+Summer is my favorite season of the year.
+The days are short and cold in winter.
+The leaves turn brown in the autumn.
+Spring is a lovely time to walk in the park.
+What time is it now?
+It is half past nine in the morning.
+The train leaves at ten fifteen.
+We have plenty of time before the movie starts.
+I will be ready in five minutes.
+Please wait for me near the front door.
+Today is Monday and tomorrow is Tuesday.
+The weekend starts on Saturday morning.
+I have a busy week ahead of me.
+We are planning a short trip next month.
+This year is going by very quickly.
+It is already late, so we should go home.
+The moon and stars are bright tonight.
+The sky is blue with a few white clouds.
+It snowed last night and the road is white.
+The children played in the snow all morning.
+The fog made the street hard to see.
+It was a warm and quiet afternoon.
+
+# Travel and places
+We are going to travel by train tomorrow.
+The train station is near the city center.
+Please wait on the platform for the next train.
+Our bus stops right in front of the hotel.
+The hotel room is clean and comfortable.
+We arrived at the airport early this morning.
+The flight leaves at eight in the evening.
+I need to check in my luggage first.
+This road goes straight to the beach.
+The map shows a small river near the town.
+We walked along the river in the afternoon.
+The park is a great place for a walk.
+There is a nice view from the top of the hill.
+The city is very quiet on Sunday morning.
+The streets are busy during the day.
+We took a taxi to the museum.
+The museum is open every day except Monday.
+Can you tell me the way to the station?
+Go straight and turn left at the next corner.
+The bank is on the right side of the street.
+The lake is calm in the early morning.
+We spent the weekend at a small village.
+The bridge is old but still very strong.
+They are planning to fly to another country.
+I want to visit the sea this summer.
+The beach was full of families and children.
+We watched the boats leave the harbor.
+The mountain top is covered with snow.
+The journey home took about two hours.
+Let us meet at the entrance of the building.
+The restaurant is across from the bus station.
+
+# Technology and communication
+My phone battery is almost empty.
+I need to charge my phone before we leave.
+Please call me when you arrive at the station.
+I sent you a message a few minutes ago.
+Did you receive my email this morning?
+I will check my messages after lunch.
+The computer is connected to the internet.
+Please open the file and read the first page.
+I cannot find the document on my computer.
+Let me send you the link by email.
+You can download the file from that page.
+The app works well on my phone.
+Please turn off the screen when you are done.
+I changed my password and saved it safely.
+The printer is not working at the moment.
+We need to install the latest update.
+The new software is easy to use.
+Can you hear me clearly on the phone?
+I think the connection is a bit weak.
+Let me call you back in a few minutes.
+That video was very clear and helpful.
+I will reply to your message tonight.
+Please write a short note about the meeting.
+The report is saved in the shared folder.
+Make sure you back up your important files.
+She took a photo of the white board.
+We shared the photos with our friends.
+The website loads quickly on this computer.
+Remember to sign out when you finish.
+I set a reminder on my phone for tomorrow.
+
+# Feelings, opinions, and plans
+I am really happy to hear that news.
+That is wonderful news, congratulations!
+I feel tired after a long day at work.
+I am a little worried about the exam.
+Do not worry, everything will be fine.
+I am sure you will do a great job.
+It is important to stay calm and patient.
+I think this plan will work very well.
+In my opinion, the first idea is better.
+What do you think about this question?
+I am not sure, but I think you are right.
+That makes sense to me.
+I really enjoyed the movie last night.
+The story was interesting from start to finish.
+The music at the party was too loud.
+We had a lot of fun at the beach.
+It was a difficult problem, but we solved it.
+I want to learn something new this year.
+I am planning to start a new hobby.
+She decided to study art at college.
+He hopes to find a better job soon.
+We agreed to meet again next week.
+I will try my best and see what happens.
+It is never too late to change your plan.
+Please take your time and think carefully.
+I am looking forward to the weekend.
+I cannot wait to see you again.
+That is a very interesting idea.
+We should talk more about this later.
+I am proud of what you have achieved.
+
+# Friends, family, and events
+My best friend came to visit me yesterday.
+We went for a long walk in the park.
+My parents are coming for dinner on Sunday.
+I called my grandmother this morning.
+She was happy to hear my voice.
+My brother is playing football with his friends.
+My sister loves to draw pictures of animals.
+We are planning a birthday party for my son.
+The party will start at five in the afternoon.
+Please bring a small gift if you can.
+Everyone had a great time at the party.
+We took many pictures and shared them later.
+My friend gave me a book for my birthday.
+I want to buy a present for my mother.
+What should I get for my father?
+He likes to read books about history.
+She enjoys cooking and trying new recipes.
+We often meet at the coffee shop after work.
+Let us have lunch together tomorrow.
+I will save a seat for you near the window.
+Please arrive a little early if you can.
+They are getting married next month.
+The wedding will be held in a small garden.
+We received an invitation to the wedding.
+The concert starts at seven in the evening.
+We bought tickets for the show on Friday.
+The play was funny and the actors were great.
+Let us go to the movies this weekend.
+I heard the new film is very good.
+We stayed up late talking about old times.
+
+# Short requests and practical messages
+Please send me the address when you have a moment.
+Can you bring the book with you tomorrow?
+Remember to lock the door when you leave.
+Please turn off the lights before you go to bed.
+Could you please pass me the salt?
+Let me know when you are ready to start.
+I will wait for you in the lobby.
+Please keep me updated on the progress.
+Thank you for letting me know.
+I will be there in about ten minutes.
+Can you come a little earlier?
+Please call me if there is a problem.
+I forgot to bring my notebook today.
+I left my keys on the kitchen table.
+Do you know where my glasses are?
+I think they are in the living room.
+Please remind me to call the doctor tomorrow.
+I need to make an appointment this week.
+The store closes in twenty minutes.
+We should leave now to avoid the traffic.
+The traffic is heavy on the main road.
+Take the next street on the left.
+The parking area is behind the building.
+We arrived just in time for the meeting.
+I will send the details later today.
+Please check your email for the confirmation.
+Let me know if the time works for you.
+That time works well for me.
+I will see you at the usual place.
+Everything is ready for the trip tomorrow.
+
+# User-requested targeted practice sentence
+# Preserved exactly as provided (including spelling), repeated so the small
+# from-scratch ANN can learn this specific chain of words. This is deliberate
+# memorization practice, not broad language ability.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.
+Sir rasool baksh viva la raha han maghanim gr sa contact kr ka repor submit krwa dan allahafiz.

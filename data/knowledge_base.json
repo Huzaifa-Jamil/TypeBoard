@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "name": "TypeBoard Starter Knowledge Base",
+  "description": "Educational, hand-written seed lexicon and rule set for abusive-language detection. It is intentionally modest and is not a production moderation taxonomy. Add reviewed entries in your local user copy as needed.",
+  "normalization": {
+    "leet_map": {
+      "0": "o",
+      "1": "i",
+      "3": "e",
+      "4": "a",
+      "5": "s",
+      "7": "t",
+      "@": "a",
+      "$": "s"
+    },
+    "collapse_repeated_chars": true,
+    "collapse_min_run": 3,
+    "strip_separator_obfuscation": true,
+    "separator_chars": ".-_*"
+  },
+  "categories": [
+    {
+      "id": "profanity",
+      "label": "Profanity",
+      "description": "Mild to moderate profane words used on their own.",
+      "severity": 1,
+      "default_action": "WARN",
+      "terms": [
+        "damn",
+        "hell",
+        "crap",
+        "bloody",
+        "shit",
+        "bastard",
+        "ass",
+        "piss"
+      ]
+    },
+    {
+      "id": "insult",
+      "label": "Personal Insult",
+      "description": "Insulting words or short phrases aimed at a person.",
+      "severity": 2,
+      "default_action": "WARN",
+      "terms": [
+        "idiot",
+        "moron",
+        "stupid",
+        "dumb",
+        "fool",
+        "jerk",
+        "imbecile",
+        "loser",
+        "worthless",
+        "useless",
+        "ugly",
+        "freak",
+        "shut up",
+        "you are an idiot",
+        "you are stupid",
+        "you are a loser"
+      ]
+    },
+    {
+      "id": "harassment",
+      "label": "Targeted Harassment",
+      "description": "Repeated or targeted put-downs directed at a person.",
+      "severity": 4,
+      "default_action": "BLOCK",
+      "terms": [
+        "nobody likes you",
+        "nobody wants you here",
+        "we all hate you",
+        "everyone hates you",
+        "you do not belong here",
+        "you are pathetic",
+        "you're pathetic",
+        "you are a joke",
+        "nobody cares about you"
+      ]
+    },
+    {
+      "id": "threat",
+      "label": "Threat",
+      "description": "Configured phrases expressing intent to harm someone.",
+      "severity": 5,
+      "default_action": "BLOCK",
+      "terms": [
+        "i will kill you",
+        "i am going to kill you",
+        "i will hurt you",
+        "i will beat you up",
+        "i will find you",
+        "i will destroy you",
+        "you are dead",
+        "watch your back",
+        "i'll kill you",
+        "i'm going to kill you"
+      ]
+    },
+    {
+      "id": "unsafe_phrase",
+      "label": "Unsafe Abusive Phrase",
+      "description": "Configured phrases that encourage self-harm or use abusive dismissals.",
+      "severity": 3,
+      "default_action": "BLOCK",
+      "terms": [
+        "kill yourself",
+        "go die",
+        "hope you die",
+        "you should die",
+        "drink bleach",
+        "go to hell"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "R001",
+      "name": "Threat language block",
+      "priority": 100,
+      "conditions": [
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "threat"
+        }
+      ],
+      "action": "BLOCK",
+      "explanation": "The message matched the configured threat category. Threat language carries the highest severity in this educational policy."
+    },
+    {
+      "id": "R002",
+      "name": "Unsafe abusive phrase block",
+      "priority": 95,
+      "conditions": [
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "unsafe_phrase"
+        }
+      ],
+      "action": "BLOCK",
+      "explanation": "The message matched a configured unsafe abusive phrase, so it is blocked."
+    },
+    {
+      "id": "R003",
+      "name": "Targeted harassment block",
+      "priority": 90,
+      "conditions": [
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "harassment"
+        }
+      ],
+      "action": "BLOCK",
+      "explanation": "The message matched a configured targeted-harassment phrase, so it is blocked."
+    },
+    {
+      "id": "R006",
+      "name": "Combined insult and profanity warning",
+      "priority": 80,
+      "conditions": [
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "insult"
+        },
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "profanity"
+        }
+      ],
+      "action": "WARN",
+      "explanation": "The message contains both a configured personal insult and profanity. The combined warning rule has higher priority than either individual warning rule."
+    },
+    {
+      "id": "R004",
+      "name": "Personal insult warning",
+      "priority": 70,
+      "conditions": [
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "insult"
+        }
+      ],
+      "action": "WARN",
+      "explanation": "The message contains a configured personal insult. Under the default policy this is a warning."
+    },
+    {
+      "id": "R005",
+      "name": "Profanity warning",
+      "priority": 60,
+      "conditions": [
+        {
+          "fact": "category_detected",
+          "operator": "contains",
+          "value": "profanity"
+        }
+      ],
+      "action": "WARN",
+      "explanation": "The message contains configured profanity. Under the default policy lower-severity profanity produces a warning."
+    },
+    {
+      "id": "R900",
+      "name": "Default allow",
+      "priority": 1,
+      "conditions": [
+        {
+          "fact": "matched_count",
+          "operator": "==",
+          "value": 0
+        }
+      ],
+      "action": "ALLOW",
+      "explanation": "No configured abusive term, phrase, or supported obfuscation was found, so the default allow rule applies."
+    }
+  ]
+}
