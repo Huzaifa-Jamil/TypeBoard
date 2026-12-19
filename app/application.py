@@ -20,19 +20,21 @@ import time
 import tkinter as tk
 from collections.abc import Mapping
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
+
+# ttf alias for ttk to reduce verbosity in GUI code
+ttf = ttk
 
 from app.knowledge_service import KnowledgeService
 from app.model_service import ModelService
 from app.paths import APP_NAME, DEFAULT_VERSION, AppPaths, ensure_user_directories, resolve_paths
 from app.settings import Settings, load_settings
 from app.theme import COLORS, configure_theme, mono_font, style_text_widget, ui_font
-from app.widgets.graph_canvas import GraphCanvas
 from app.widgets.keyboard import KeyboardWidget
 from app.widgets.prediction_panel import PredictionPanel
 from app.widgets.status_panel import StatusPanel, redacted_terms_text, sanitize_result_text
-from expert_system import ModerationResult, redact_term
+from expert_system import KnowledgeBase, ModerationResult, redact_term
 
 __all__ = ["TypeBoardApp"]
 
@@ -103,6 +105,7 @@ class TypeBoardApp(tk.Tk):
         self.sent_messages: list[str] = []
         self.last_predictions: list[Any] = []
         self._analysis_stale = False
+        self._last_rule_analysis: dict[str, Any] | None = None
         self._prediction_after_id: str | None = None
         self.online_training_enabled: bool = True
         self._online_trained_token_count: int = 0
@@ -135,31 +138,27 @@ class TypeBoardApp(tk.Tk):
 
         # ---- widgets / state holders (populated while building tabs) -------
         self.status_var = tk.StringVar(value="Ready. All processing is local.")
-        self.summary_var = tk.StringVar(value="")
         self.last_status: tuple[str, str] = ("Ready. All processing is local.", "info")
 
         self._build_shell()
         self._build_keyboard_tab()
-        self._build_graph_tab()
         self._build_rules_tab()
         self._build_ann_tab()
-        self._build_settings_tab()
+        self._build_about_tab()
 
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         # ---- initial refresh (each step guarded) ---------------------------
         for name, func in (
             ("knowledge base view", self.refresh_kb_view),
-            ("graph view", self.refresh_graph),
             ("model view", self.refresh_model_view),
-            ("settings view", self.refresh_settings_view),
+            ("about view", self.refresh_about_view),
             ("predictions", self.refresh_predictions),
         ):
             try:
                 func()
             except Exception:  # noqa: BLE001
                 self.log.exception("Initial %s failed", name)
-        self._update_summary_bar()
         if self.last_result is None:
             self.status_panel.clear()
         self.set_status("Ready. All text processing happens locally on this computer.", "info")
@@ -207,47 +206,23 @@ class TypeBoardApp(tk.Tk):
         self.title_label = ttk.Label(left, text="TypeBoard", style="Header.TLabel")
         self.title_label.pack(anchor="w")
 
-        # Bottom status bar (packed before the notebook so it always stays visible).
-        self.status_bar = tk.Frame(
-            self,
-            bg=COLORS["surface"],
-            highlightthickness=1,
-            highlightbackground=COLORS["border"],
-        )
-        self.status_bar.pack(fill="x", side="bottom")
-        self.summary_label = tk.Label(
-            self.status_bar,
-            textvariable=self.summary_var,
-            bg=COLORS["surface"],
-            fg=COLORS["text_muted"],
-            font=ui_font(9),
-            padx=12,
-            pady=5,
-        )
-        self.summary_label.pack(side="right")
-
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True, padx=16, pady=(0, 8))
 
         self.tab_keyboard = ttk.Frame(self.notebook, padding=10)
-        self.tab_graph = ttk.Frame(self.notebook, padding=10)
         self.tab_rules = ttk.Frame(self.notebook, padding=10)
         self.tab_ann = ttk.Frame(self.notebook, padding=10)
-        self.tab_settings = ttk.Frame(self.notebook, padding=10)
+        self.tab_about = ttk.Frame(self.notebook, padding=10)
 
         self.notebook.add(self.tab_keyboard, text="  Smart Keyboard  ")
-        self.notebook.add(self.tab_graph, text="  Knowledge Base Graph  ")
         self.notebook.add(self.tab_rules, text="  Expert System / Rules  ")
         self.notebook.add(self.tab_ann, text="  ANN Training  ")
-        self.notebook.add(self.tab_settings, text="  Settings & About  ")
+        self.notebook.add(self.tab_about, text="  About  ")
 
     def _on_tab_changed(self, _event: tk.Event | None = None) -> None:
         try:
             current = self.notebook.select()
-            if current == str(self.tab_graph):
-                self.after_idle(self.graph_canvas.on_show)
-            elif current == str(self.tab_ann):
-                self.after_idle(self._refresh_model_banner_wrap)
+            self.after_idle(self._refresh_model_banner_wrap)
         except Exception:  # noqa: BLE001
             self.log.exception("Tab change handling failed")
 
@@ -269,7 +244,7 @@ class TypeBoardApp(tk.Tk):
     }
 
     def set_status(self, message: str, level: str = "info") -> None:
-        """Set the bottom status bar text with a restrained colour cue."""
+        """Record the latest status message with a restrained colour cue."""
         level = level if level in self.LEVEL_COLORS else "info"
         self.status_var.set(str(message))
         self.last_status = (str(message), level)
@@ -279,25 +254,6 @@ class TypeBoardApp(tk.Tk):
                 self.status_dot.configure(fg=color)
             except tk.TclError:
                 pass
-
-    def _update_summary_bar(self) -> None:
-        model = self.model_service
-        service = self.knowledge_service
-        model_bits = "Model: not loaded"
-        if model is not None and getattr(model, "is_loaded", False):
-            ctx = _mapping_get(getattr(model, "metadata", {}) or {}, "context_length") or _mapping_get(
-                getattr(model, "metadata", {}) or {}, "config", "context_length"
-            )
-            model_bits = f"Model: loaded" + (f" (ctx {ctx})" if ctx else "")
-        graph = getattr(service, "graph", None) if service is not None else None
-        if graph is not None:
-            try:
-                kb_bits = f"KB: {graph.node_count} nodes / {graph.edge_count} edges"
-            except Exception:
-                kb_bits = "KB: loaded"
-        else:
-            kb_bits = "KB: unavailable"
-        self.summary_var.set(f"{model_bits}  Â·  {kb_bits}  Â·  Local-only")
 
     # -------------------------------------------------------- message helpers
     def get_message(self) -> str:
@@ -427,7 +383,7 @@ class TypeBoardApp(tk.Tk):
                         text.delete("insert-1c")
             elif key == "SPACE":
                 self._insert_at_cursor(" ")
-                # Word completed â€“ trigger online learning + save weights
+                # Word completed – trigger online learning + save weights
                 self._train_online_from_composition()
                 self._save_weights_after_typing_cycle()
             elif key == "ENTER":
@@ -519,7 +475,7 @@ class TypeBoardApp(tk.Tk):
         self._online_trained_token_count = len(completed)
         if steps > 0 and hasattr(self, "training_status_var") and not self.training_active:
             self._set_training_status(
-                f"Runtime learning active â€” {service.online_updates} word update(s) applied while typing.",
+                f"Runtime learning active – {service.online_updates} word update(s) applied while typing.",
                 "info",
             )
         return steps
@@ -631,8 +587,6 @@ class TypeBoardApp(tk.Tk):
             self.refresh_predictions()
             self.status_panel.clear("Message cleared. Type a new message, then choose Check Message.")
             self._clear_rule_analysis("No message analyzed yet.")
-            if hasattr(self, "graph_canvas"):
-                self.graph_canvas.clear_highlight()
             self.set_status("Message cleared.", "info")
         except Exception:  # noqa: BLE001
             self.log.exception("Clear message failed")
@@ -678,6 +632,22 @@ class TypeBoardApp(tk.Tk):
             labels = [str(item) for item in raw]
         return [sanitize_result_text(label, result) for label in labels]
 
+    def _update_rule_analysis(
+        self, result: Any, action: str, reasoning: list[str] | None = None
+    ) -> None:
+        """Remember the latest rule analysis (the status panel renders it)."""
+        self._last_rule_analysis = {
+            "result": result,
+            "action": str(action),
+            "reasoning": list(reasoning or []),
+        }
+
+    def _clear_rule_analysis(self, message: str = "") -> None:
+        """Reset the remembered rule analysis after a clear or KB reload."""
+        self._last_rule_analysis = None
+        if message:
+            self.log.debug("Rule analysis cleared: %s", message)
+
     def check_message(self) -> ModerationResult | None:
         """Analyze the composition text with the expert system (no messageboxes)."""
         self._train_online_from_composition(force_all=True)
@@ -702,7 +672,7 @@ class TypeBoardApp(tk.Tk):
             self.status_panel.clear(f"Analysis unavailable: {detail}")
             self.status_panel.set_feedback(f"Analysis unavailable: {detail}", "danger")
             self._clear_rule_analysis("Analysis unavailable. Fix the knowledge base on the Expert System tab and try again.")
-            self.set_status("Analysis unavailable â€” check the knowledge base on the Expert System tab.", "error")
+            self.set_status("Analysis unavailable – check the knowledge base on the Expert System tab.", "error")
             return None
 
         self.last_result = result
@@ -711,11 +681,20 @@ class TypeBoardApp(tk.Tk):
         reasoning = self._reasoning_labels(result)
         self.status_panel.show_result(result, action="checked", reasoning_labels=reasoning)
         self._update_rule_analysis(result, "checked", reasoning)
-        self._highlight_graph_result(result)
-        self._update_graph_path_text(reasoning)
+
+        # Word-by-word moderation analysis
+        analysis = self._word_by_word_analysis(result)
+        feedback_parts = []
+        for word, status, decision in analysis:
+            status_label = {"ALLOW": "Permitted", "WARN": "Warning", "BLOCK": "Not Permitted"}.get(status, status)
+            feedback_parts.append(f"{word}: {status_label}")
+        feedback_text = " | ".join(feedback_parts) if feedback_parts else ""
+        if feedback_text:
+            self.status_panel.set_feedback(f"Word-by-word: {feedback_text}", "info")
+
         decision = str(getattr(result, "decision", "ALLOW"))
         level = {"ALLOW": "success", "WARN": "warning", "BLOCK": "error"}.get(decision, "info")
-        self.set_status(f"Checked â€” decision: {decision}.", level)
+        self.set_status(f"Checked – decision: {decision}.", level)
         return result
 
     def send_message(self) -> bool:
@@ -751,254 +730,65 @@ class TypeBoardApp(tk.Tk):
                 result,
                 action="sent",
                 reasoning_labels=reasoning,
-                feedback="Sent with a warning â€” this message was not classified as benign.",
+                feedback="Sent with a warning – this message was not classified as benign.",
                 feedback_level="warning",
             )
             self._update_rule_analysis(result, "sent", reasoning)
-            self.set_status("Sent with a warning â€” lower-severity abuse was detected.", "warning")
+            self.set_status("Sent with a warning – lower-severity abuse was detected.", "warning")
         else:
             self.status_panel.show_result(
                 result,
                 action="sent",
                 reasoning_labels=reasoning,
-                feedback="Accepted and sent as benign â€” no configured abusive term was detected.",
+                feedback="Accepted and sent as benign – no configured abusive term was detected.",
                 feedback_level="success",
             )
             self._update_rule_analysis(result, "sent", reasoning)
             self.set_status("Message accepted and sent (local simulation).", "success")
         return True
 
-    # -------------------------------------------------------- graph tab
-    def _build_graph_tab(self) -> None:
-        tab = self.tab_graph
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
+    # ----------------------------------------------------- moderation analysis per word
+    def _word_by_word_analysis(self, result: Any) -> list[tuple[str, str, str]]:
+        """Return word-by-word moderation analysis from a moderation result.
 
-        # Body first so toolbar can bind to the canvas zoom variable.
-        body = ttk.Frame(tab)
-        body.grid(row=1, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=1)
-        body.columnconfigure(1, minsize=290)
-        body.rowconfigure(0, weight=1)
+        Returns list of (word, status, decision) tuples.
+        """
+        analysis = []
+        matched_terms = getattr(result, "matched_terms", []) or []
+        matched_phrases = getattr(result, "matched_phrases", []) or []
+        decision = str(getattr(result, "decision", "ALLOW"))
 
-        self.graph_canvas = GraphCanvas(body, on_select=self._on_graph_select)
-        self.graph_canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        kb = getattr(self.knowledge_service, "knowledge_base", None)
+        categories = list(getattr(kb, "categories", None) or [])
 
-        details = ttk.Frame(body, style="Card.TFrame", padding=12)
-        details.grid(row=0, column=1, sticky="nsew")
-        details.columnconfigure(0, weight=1)
-        details.rowconfigure(4, weight=1)
+        # Build a lookup from category id to severity.
+        cat_severity = {cat.id: cat.severity for cat in categories}
 
-        ttk.Label(details, text="Node details", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        self.graph_node_title_var = tk.StringVar(value="Click a node in the graph")
-        self.graph_node_type_var = tk.StringVar(value="")
-        self.graph_node_id_var = tk.StringVar(value="")
-        ttk.Label(
-            details, textvariable=self.graph_node_title_var, style="CardValue.TLabel", wraplength=255, justify="left"
-        ).grid(row=1, column=0, sticky="ew", pady=(6, 1))
-        ttk.Label(
-            details, textvariable=self.graph_node_type_var, style="CardMuted.TLabel", wraplength=255, justify="left"
-        ).grid(row=2, column=0, sticky="ew")
-        ttk.Label(
-            details,
-            textvariable=self.graph_node_id_var,
-            style="CardMuted.TLabel",
-            wraplength=255,
-            justify="left",
-            font=mono_font(8),
-        ).grid(row=3, column=0, sticky="ew", pady=(1, 0))
+        def category_for(term: str) -> str | None:
+            for cat in categories:
+                if term in cat.terms:
+                    return cat.id
+            return None
 
-        meta_frame = ttk.Frame(details, style="Surface.TFrame")
-        meta_frame.grid(row=4, column=0, sticky="nsew", pady=(6, 8))
-        meta_frame.columnconfigure(0, weight=1)
-        meta_frame.rowconfigure(0, weight=1)
-        self.node_details_text = tk.Text(meta_frame, height=9, wrap="word", state="disabled", takefocus=False)
-        style_text_widget(self.node_details_text, size=9, readonly=True)
-        self.node_details_text.grid(row=0, column=0, sticky="nsew")
-        meta_vsb = ttk.Scrollbar(meta_frame, orient="vertical", command=self.node_details_text.yview)
-        meta_vsb.grid(row=0, column=1, sticky="ns")
-        self.node_details_text.configure(yscrollcommand=meta_vsb.set)
+        # Add matched terms with their category status.
+        for term in matched_terms:
+            cat_id = category_for(term)
+            status = cat_severity.get(cat_id, 0) if cat_id else "ALLOW"
+            analysis.append((term, status, decision))
 
-        ttk.Separator(details, orient="horizontal").grid(row=5, column=0, sticky="ew", pady=(0, 8))
-        ttk.Label(details, text="Latest reasoning path", style="CardSection.TLabel").grid(row=6, column=0, sticky="w")
-        self.graph_path_var = tk.StringVar(value="No analysis yet.")
-        self.graph_path_label = ttk.Label(
-            details, textvariable=self.graph_path_var, style="Card.TLabel", wraplength=255, justify="left"
-        )
-        self.graph_path_label.grid(row=7, column=0, sticky="ew", pady=(3, 4))
-        ttk.Label(
-            details,
-            text="Orange edges and rings mark the latest reasoning path; â˜… marks the outcome node.",
-            style="CardMuted.TLabel",
-            wraplength=255,
-            justify="left",
-        ).grid(row=8, column=0, sticky="w")
+        for term in matched_phrases:
+            cat_id = category_for(term)
+            status = cat_severity.get(cat_id, 0) if cat_id else "ALLOW"
+            analysis.append((term, status, decision))
 
-        toolbar = ttk.Frame(tab)
-        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        toolbar.columnconfigure(0, weight=1)
-        titles = ttk.Frame(toolbar)
-        titles.grid(row=0, column=0, sticky="w")
-        ttk.Label(titles, text="Knowledge Base Graph", style="Title.TLabel").pack(anchor="w")
-        self.graph_stats_var = tk.StringVar(value="Loading graphâ€¦")
-        self.graph_stats_label = ttk.Label(titles, textvariable=self.graph_stats_var, style="Subtitle.TLabel")
-        self.graph_stats_label.pack(anchor="w")
+        # Add any categories that weren't from matched terms.
+        detected_categories = list(getattr(result, "categories", []) or [])
+        for cat_id in detected_categories:
+            if cat_id not in [a[0] for a in analysis]:
+                sev = cat_severity.get(cat_id, 0)
+                analysis.append(("(category)", sev, decision))
 
-        controls = ttk.Frame(toolbar)
-        controls.grid(row=0, column=1, sticky="e")
-        self.zoom_label = ttk.Label(controls, textvariable=self.graph_canvas.zoom_var, style="Subtitle.TLabel")
-        self.zoom_label.grid(row=0, column=0, padx=(0, 8))
-        ttk.Button(controls, text="Zoom Out", style="Tool.TButton", command=self._graph_zoom_out).grid(row=0, column=1, padx=2)
-        ttk.Button(controls, text="Zoom In", style="Tool.TButton", command=self._graph_zoom_in).grid(row=0, column=2, padx=2)
-        ttk.Button(controls, text="Fit to View", style="Tool.TButton", command=self._graph_fit).grid(row=0, column=3, padx=2)
-        ttk.Button(controls, text="Focus Path", style="Tool.TButton", command=self._graph_focus_path).grid(row=0, column=4, padx=(2, 0))
-
-        self._set_readonly_text(
-            self.node_details_text,
-            "Select any node to inspect its type, ID, and knowledge-base metadata here.",
-        )
-        self._update_graph_path_text(None)
-
-    def _set_readonly_text(self, widget: tk.Text, text: str) -> None:
-        """Safely replace the contents of a read-only Text widget."""
-        was_disabled = str(widget.cget("state")) == "disabled"
-        if was_disabled:
-            widget.configure(state="normal")
-        widget.delete("1.0", "end")
-        widget.insert("1.0", str(text))
-        if was_disabled:
-            widget.configure(state="disabled")
-
-    def _graph_zoom_in(self) -> None:
-        try:
-            self.graph_canvas.zoom_in()
-        except Exception:  # noqa: BLE001
-            self.log.exception("Zoom in failed")
-
-    def _graph_zoom_out(self) -> None:
-        try:
-            self.graph_canvas.zoom_out()
-        except Exception:  # noqa: BLE001
-            self.log.exception("Zoom out failed")
-
-    def _graph_fit(self) -> None:
-        try:
-            self.graph_canvas.fit_to_view()
-        except Exception:  # noqa: BLE001
-            self.log.exception("Fit to view failed")
-
-    def _graph_focus_path(self) -> None:
-        try:
-            if self.graph_canvas.focus_path():
-                self.set_status("Centred the graph on the latest reasoning path.", "info")
-            else:
-                self.set_status("No reasoning path is highlighted yet. Check a message on Smart Keyboard first.", "info")
-        except Exception:  # noqa: BLE001
-            self.log.exception("Focus path failed")
-
-    def _on_graph_select(self, node_id: str | None) -> None:
-        """Update the node-details side panel for a graph selection."""
-        try:
-            graph = getattr(self.knowledge_service, "graph", None) if self.knowledge_service is not None else None
-            if node_id is None or graph is None:
-                self.graph_node_title_var.set("Click a node in the graph")
-                self.graph_node_type_var.set("")
-                self.graph_node_id_var.set("")
-                self._set_readonly_text(self.node_details_text, "Select any node to inspect its type, ID, and knowledge-base metadata here.")
-                return
-            try:
-                node = graph.get_node(node_id)
-            except Exception:
-                node = None
-            if node is None:
-                self.graph_node_title_var.set("Node no longer available")
-                self.graph_node_type_var.set("")
-                self.graph_node_id_var.set(str(node_id))
-                self._set_readonly_text(self.node_details_text, "Reload the knowledge base to refresh the graph.")
-                return
-            metadata = dict(getattr(node, "metadata", {}) or {})
-            self.graph_node_title_var.set(str(getattr(node, "label", node_id)))
-            self.graph_node_type_var.set(f"Type: {getattr(node, 'type', 'unknown')}")
-            self.graph_node_id_var.set(f"ID: {getattr(node, 'id', node_id)}")
-            lines: list[str] = []
-            for key in sorted(metadata, key=lambda k: str(k)):
-                value = metadata[key]
-                if isinstance(value, (dict, list, tuple)):
-                    try:
-                        value = json.dumps(value, ensure_ascii=False, default=str)
-                    except Exception:
-                        value = str(value)
-                label = str(key).replace("_", " ").capitalize()
-                lines.append(f"{label}: {value}")
-            self._set_readonly_text(self.node_details_text, "\n".join(lines) if lines else "No additional metadata.")
-        except Exception:  # noqa: BLE001
-            self.log.exception("Graph node selection failed")
-            self.set_status("Could not show node details. See the local log for details.", "warning")
-
-    def _highlight_graph_result(self, result: Any) -> None:
-        if self.graph_canvas is None:
-            return
-        path = [str(node_id) for node_id in (getattr(result, "reasoning_path", None) or []) if isinstance(node_id, str)]
-        star = path[-1] if path else None
-        try:
-            self.graph_canvas.highlight_path(path, star_node_id=star)
-        except Exception:  # noqa: BLE001
-            self.log.exception("Graph highlight failed")
-
-    def _update_graph_path_text(self, reasoning: list[str] | None) -> None:
-        if not hasattr(self, "graph_path_var"):
-            return
-        if not reasoning:
-            self.graph_path_var.set("No analysis yet. Check a message on Smart Keyboard to highlight its reasoning path.")
-            return
-        self.graph_path_var.set(" â†’ ".join(str(item) for item in reasoning))
-
-    def refresh_graph(self) -> bool:
-        """Rebuild the Canvas view from the service's current graph + layout."""
-        service = self.knowledge_service
-        graph = getattr(service, "graph", None) if service is not None else None
-        layout = getattr(service, "layout", None) if service is not None else None
-        if graph is None:
-            try:
-                self.graph_canvas.set_graph(None, None)
-            except Exception:  # noqa: BLE001
-                self.log.exception("Failed to clear graph view")
-            self.graph_stats_var.set("Graph unavailable â€” load or restore a valid knowledge base on the Expert System tab.")
-            self._on_graph_select(None)
-            self._update_graph_path_text(None)
-            self._update_summary_bar()
-            return False
-        if layout is None:
-            try:
-                layout = graph.layout()
-            except Exception:  # noqa: BLE001
-                self.log.exception("Graph layout failed")
-                layout = None
-        try:
-            self.graph_canvas.set_graph(graph, layout)
-        except Exception:  # noqa: BLE001
-            self.log.exception("Graph rendering failed")
-            self.graph_stats_var.set("The graph could not be rendered. See the local log for details.")
-            return False
-        try:
-            node_count = graph.node_count
-            edge_count = graph.edge_count
-        except Exception:
-            node_count = getattr(self.graph_canvas, "node_count", 0)
-            edge_count = getattr(self.graph_canvas, "edge_count", 0)
-        source_kind = "bundled fallback" if getattr(service, "is_fallback", False) else "user knowledge base"
-        self.graph_stats_var.set(
-            f"{node_count} nodes Â· {edge_count} directed edges Â· drawn from the loaded JSON ({source_kind})"
-        )
-        self._on_graph_select(None)
-        if self.last_result is not None:
-            self._highlight_graph_result(self.last_result)
-
-            self._update_graph_path_text(self._reasoning_labels(self.last_result))
-        else:
-            self._update_graph_path_text(None)
-        self._update_summary_bar()
-        return True
+        return analysis
 
     # ---------------------------------------------------- expert system tab
     def _build_rules_tab(self) -> None:
@@ -1058,7 +848,7 @@ class TypeBoardApp(tk.Tk):
         self.kb_search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         # Use variable trace instead of key release bind
         # This avoids tkinter callback resolution issues in frozen environments
-        self.kb_search_var.trace_add("write", self._on_kb_search_var_changed)
+        self.kb_search_var.trace_add("write", lambda *args: self._on_kb_search())
         ttk.Label(search_frame, text="Search words/phrases", style="CardMuted.TLabel").grid(row=0, column=1, sticky="w")
 
         # KB table
@@ -1098,10 +888,10 @@ class TypeBoardApp(tk.Tk):
         self.kb_add_button = ttk.Button(btn_frame, text="Add Word", style="Tool.TButton", command=lambda: self._on_kb_add_clicked())
         self.kb_add_button.grid(row=0, column=0, padx=(0, 4), sticky="ew")
 
-        self.kb_edit_button = ttk.Button(btn_frame, text="Edit Severity", style="Tool.TButton", command=self._on_kb_edit_clicked, state="disabled")
+        self.kb_edit_button = ttk.Button(btn_frame, text="Edit Severity", style="Tool.TButton", command=lambda: self._on_kb_edit_clicked(), state="disabled")
         self.kb_edit_button.grid(row=0, column=1, padx=(0, 4), sticky="ew")
 
-        self.kb_delete_button = ttk.Button(btn_frame, text="Delete", style="Danger.TButton", command=self._on_kb_delete_clicked, state="disabled")
+        self.kb_delete_button = ttk.Button(btn_frame, text="Delete", style="Danger.TButton", command=lambda: self._on_kb_delete_clicked(), state="disabled")
         self.kb_delete_button.grid(row=0, column=2, padx=(0, 4), sticky="ew")
 
         self.kb_reload_button = ttk.Button(btn_frame, text="Reload from JSON", style="Accent.TButton", command=lambda: self._on_kb_reload_clicked())
@@ -1138,449 +928,384 @@ class TypeBoardApp(tk.Tk):
         ttk.Label(detail_frame, textvariable=self.kb_act_var, style="CardValue.TLabel", wraplength=260).grid(row=8, column=0, sticky="w", pady=2)
 
         # Bind tree selection
-        self.kb_tree.bind("<<TreeviewSelect>>", self._on_kb_select)
+        self.kb_tree.bind("<<TreeviewSelect>>", lambda ev=None: self._on_kb_select(ev))
 
         # Initial load
         self._load_kb_into_tree()
 
     # ---- Knowledge Base Manager internals --------------------------------
 
-        body = ttk.Frame(tab)
-        body.grid(row=2, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=1)
-        body.columnconfigure(1, minsize=380)
-        body.rowconfigure(0, weight=1)
+    def _kb_path(self) -> Path:
+        """Return the user-editable knowledge base JSON path."""
+        return self.paths.user_knowledge_base
 
-        # ---- left: categories + rules tables --------------------------------
-        left = ttk.Frame(body)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(0, weight=2)
-        left.rowconfigure(1, weight=3)
+    def _load_kb_raw(self) -> dict[str, Any]:
+        """Return the validated user knowledge base as a mutable JSON document.
 
-        categories_card = ttk.Frame(left, style="Card.TFrame", padding=10)
-        categories_card.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
-        categories_card.columnconfigure(0, weight=1)
-        categories_card.rowconfigure(1, weight=1)
-        cat_header = ttk.Frame(categories_card, style="Surface.TFrame")
-        cat_header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
-        cat_header.columnconfigure(0, weight=1)
-        ttk.Label(cat_header, text="Categories", style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
-        self.category_count_var = tk.StringVar(value="")
-        ttk.Label(cat_header, textvariable=self.category_count_var, style="CardMuted.TLabel").grid(row=0, column=1, sticky="e")
+        ``KnowledgeBase.load`` validates the file first, so callers can safely
+        mutate the returned mapping (a deep copy) and hand it back to
+        :meth:`_save_kb_raw` for re-validation and atomic persistence.
+        """
+        return KnowledgeBase.load(self._kb_path()).raw
 
-        cat_table = ttk.Frame(categories_card, style="Surface.TFrame")
-        cat_table.grid(row=1, column=0, sticky="nsew")
-        cat_table.columnconfigure(0, weight=1)
-        cat_table.rowconfigure(0, weight=1)
-        self.category_tree = ttk.Treeview(
-            cat_table,
-            columns=("id", "label", "severity", "default_action", "terms", "description"),
-            show="headings",
-            height=4,
-            selectmode="browse",
-        )
-        cat_columns = [
-            ("id", "ID", 88, False),
-            ("label", "Label", 125, False),
-            ("severity", "Severity", 58, False),
-            ("default_action", "Default", 70, False),
-            ("terms", "Terms", 50, False),
-            ("description", "Description", 190, True),
-        ]
-        for key, heading, width, stretch in cat_columns:
-            self.category_tree.heading(key, text=heading, anchor="w")
-            self.category_tree.column(key, width=width, minwidth=40, stretch=stretch, anchor="w")
-        self.category_tree.grid(row=0, column=0, sticky="nsew")
-        cat_vsb = ttk.Scrollbar(cat_table, orient="vertical", command=self.category_tree.yview)
-        cat_vsb.grid(row=0, column=1, sticky="ns")
-        cat_hsb = ttk.Scrollbar(cat_table, orient="horizontal", command=self.category_tree.xview)
-        cat_hsb.grid(row=1, column=0, sticky="ew")
-        self.category_tree.configure(yscrollcommand=cat_vsb.set, xscrollcommand=cat_hsb.set)
-        self.category_tree.bind("<<TreeviewSelect>>", self._on_category_select)
+    def _save_kb_raw(self, data: dict[str, Any]) -> bool:
+        """Validate, atomically save, reload, and refresh a knowledge base document."""
+        validated = KnowledgeBase.from_dict(data, source=self._kb_path())
+        tmp_path = self._kb_path().with_suffix(".json.tmp")
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(validated.to_dict(), handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+        os.replace(tmp_path, self._kb_path())
+        # Rebuild the inference engine/graph and repopulate the table.
+        self.knowledge_service.reload()
+        self._load_kb_into_tree()
+        return True
 
-        self.category_terms_var = tk.StringVar(value="Select a category to inspect its configured terms/phrases.")
-        self.category_terms_label = ttk.Label(
-            categories_card,
-            textvariable=self.category_terms_var,
-            style="CardMuted.TLabel",
-            wraplength=560,
-            justify="left",
-        )
-        self.category_terms_label.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-
-        rules_card = ttk.Frame(left, style="Card.TFrame", padding=10)
-        rules_card.grid(row=1, column=0, sticky="nsew")
-        rules_card.columnconfigure(0, weight=1)
-        rules_card.rowconfigure(1, weight=1)
-        rule_header = ttk.Frame(rules_card, style="Surface.TFrame")
-        rule_header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
-        rule_header.columnconfigure(0, weight=1)
-        ttk.Label(rule_header, text="IFâ€“THEN rules", style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
-        self.rule_count_var = tk.StringVar(value="")
-        ttk.Label(rule_header, textvariable=self.rule_count_var, style="CardMuted.TLabel").grid(row=0, column=1, sticky="e")
-
-        rule_table = ttk.Frame(rules_card, style="Surface.TFrame")
-        rule_table.grid(row=1, column=0, sticky="nsew")
-        rule_table.columnconfigure(0, weight=1)
-        rule_table.rowconfigure(0, weight=1)
-        self.rule_tree = ttk.Treeview(
-            rule_table,
-            columns=("id", "name", "priority", "action", "rule"),
-            show="headings",
-            height=5,
-            selectmode="browse",
-        )
-        rule_columns = [
-            ("id", "ID", 56, False),
-            ("name", "Name", 145, False),
-            ("priority", "Priority", 56, False),
-            ("action", "Action", 68, False),
-            ("rule", "IF â€¦ THEN â€¦", 310, True),
-        ]
-        for key, heading, width, stretch in rule_columns:
-            self.rule_tree.heading(key, text=heading, anchor="w")
-            self.rule_tree.column(key, width=width, minwidth=40, stretch=stretch, anchor="w")
-        self.rule_tree.grid(row=0, column=0, sticky="nsew")
-        rule_vsb = ttk.Scrollbar(rule_table, orient="vertical", command=self.rule_tree.yview)
-        rule_vsb.grid(row=0, column=1, sticky="ns")
-        rule_hsb = ttk.Scrollbar(rule_table, orient="horizontal", command=self.rule_tree.xview)
-        rule_hsb.grid(row=1, column=0, sticky="ew")
-        self.rule_tree.configure(yscrollcommand=rule_vsb.set, xscrollcommand=rule_hsb.set)
-        self.rule_tree.bind("<<TreeviewSelect>>", self._on_rule_select)
-
-        self.rule_detail_var = tk.StringVar(value="Select a rule to read its full IFâ€“THEN statement and explanation.")
-        self.rule_detail_label = ttk.Label(
-            rules_card, textvariable=self.rule_detail_var, style="CardMuted.TLabel", wraplength=560, justify="left"
-        )
-        self.rule_detail_label.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-
-        # ---- right: latest analysis (facts / rules / decision) --------------
-        analysis_card = ttk.Frame(body, style="Card.TFrame", padding=12)
-        analysis_card.grid(row=0, column=1, sticky="nsew")
-        analysis_card.columnconfigure(0, weight=1)
-
-        analysis_header = ttk.Frame(analysis_card, style="Surface.TFrame")
-        analysis_header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        analysis_header.columnconfigure(0, weight=1)
-        ttk.Label(analysis_header, text="Latest analysis", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        self.rules_decision_badge = tk.Label(
-            analysis_header,
-            text="â€”",
-            bg=COLORS["neutral_bg"],
-            fg=COLORS["neutral"],
-            font=ui_font(10, "bold"),
-            padx=10,
-            pady=3,
-        )
-        self.rules_decision_badge.grid(row=0, column=1, sticky="e")
-        self.rules_latest_meta_var = tk.StringVar(value="No message analyzed yet.")
-        self.rules_latest_meta_label = ttk.Label(
-            analysis_card, textvariable=self.rules_latest_meta_var, style="CardMuted.TLabel", wraplength=340, justify="left"
-        )
-        self.rules_latest_meta_label.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-
-        def make_block(row: int, title: str, bg: str, fg: str) -> ttk.Frame:
-            block = ttk.Frame(analysis_card, style="Surface.TFrame")
-            block.grid(row=row, column=0, sticky="ew", pady=(0, 8))
-            block.columnconfigure(0, weight=1)
-            tk.Label(
-                block, text=title, bg=bg, fg=fg, font=ui_font(8, "bold"), anchor="w", padx=8, pady=4
-            ).grid(row=0, column=0, sticky="ew")
-            return block
-
-        facts_block = make_block(2, "FACTS â€” extracted from the message", COLORS["info_bg"], COLORS["info"])
-        self.rule_facts_var = tk.StringVar(value="No analysis yet.")
-        self.rule_facts_label = ttk.Label(
-            facts_block, textvariable=self.rule_facts_var, style="Card.TLabel", wraplength=335, justify="left"
-        )
-        self.rule_facts_label.grid(row=1, column=0, sticky="ew", padx=8, pady=(5, 2))
-
-        rules_block = make_block(3, "RULES â€” IFâ€“THEN rules evaluated", COLORS["warning_bg"], COLORS["warning"])
-        self.rule_rules_var = tk.StringVar(value="No analysis yet.")
-        self.rule_rules_label = ttk.Label(
-            rules_block, textvariable=self.rule_rules_var, style="Card.TLabel", wraplength=335, justify="left"
-        )
-        self.rule_rules_label.grid(row=1, column=0, sticky="ew", padx=8, pady=(5, 2))
-
-        decision_block = make_block(4, "DECISION â€” final policy outcome", COLORS["accent_soft"], COLORS["accent"])
-        self.rule_decision_var = tk.StringVar(value="No decision yet.")
-        self.rule_decision_summary_var = tk.StringVar(value="")
-        self.rule_explanation_var = tk.StringVar(value="")
-        self.rule_reasoning_var = tk.StringVar(value="")
-        self.rule_decision_label = ttk.Label(
-            decision_block, textvariable=self.rule_decision_var, style="CardValue.TLabel", wraplength=335, justify="left"
-        )
-        self.rule_decision_label.grid(row=1, column=0, sticky="ew", padx=8, pady=(5, 1))
-        self.rule_decision_summary_label = ttk.Label(
-            decision_block, textvariable=self.rule_decision_summary_var, style="CardMuted.TLabel", wraplength=335, justify="left"
-        )
-        self.rule_decision_summary_label.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 4))
-        ttk.Label(decision_block, text="Explanation", style="CardMuted.TLabel").grid(row=3, column=0, sticky="w", padx=8)
-        self.rule_explanation_label = ttk.Label(
-            decision_block, textvariable=self.rule_explanation_var, style="Card.TLabel", wraplength=335, justify="left"
-        )
-        self.rule_explanation_label.grid(row=4, column=0, sticky="ew", padx=8, pady=(0, 4))
-        ttk.Label(decision_block, text="Reasoning path", style="CardMuted.TLabel").grid(row=5, column=0, sticky="w", padx=8)
-        self.rule_reasoning_label = ttk.Label(
-            decision_block, textvariable=self.rule_reasoning_var, style="Card.TLabel", wraplength=335, justify="left"
-        )
-        self.rule_reasoning_label.grid(row=6, column=0, sticky="ew", padx=8, pady=(0, 4))
-
-        tab.bind("<Configure>", self._on_rules_tab_configure)
-
-    def _on_rules_tab_configure(self, event: tk.Event) -> None:
-        width = max(int(getattr(event, "width", 0)), 600)
+    def _load_kb_into_tree(self, search: str = "") -> None:
+        """Populate the KB tree from the user knowledge base JSON."""
         try:
-            self.kb_error_label.configure(wraplength=max(300, width - 20))
-            self.rules_summary_label.configure(wraplength=max(260, width - 360))
-            wrap_right = max(320, min(460, int(width * 0.34)))
-            for label in (
-                self.rules_latest_meta_label,
-                self.rule_facts_label,
-                self.rule_rules_label,
-                self.rule_decision_label,
-                self.rule_decision_summary_label,
-                self.rule_explanation_label,
-                self.rule_reasoning_label,
-            ):
-                label.configure(wraplength=wrap_right)
-            wrap_left = max(240, width - wrap_right - 130)
-            self.category_terms_label.configure(wraplength=wrap_left)
-            self.rule_detail_label.configure(wraplength=wrap_left)
-        except tk.TclError:
-            pass
-
-    def _clear_rule_analysis(self, message: str = "No message analyzed yet.") -> None:
-        self.rules_latest_meta_var.set(message)
-        self.rule_facts_var.set("No analysis yet.")
-        self.rule_rules_var.set("No analysis yet.")
-        self.rule_decision_var.set("No decision yet.")
-        self.rule_decision_summary_var.set("")
-        self.rule_explanation_var.set("")
-        self.rule_reasoning_var.set("")
-        self.rules_decision_badge.configure(text="â€”", bg=COLORS["neutral_bg"], fg=COLORS["neutral"])
-
-    def _update_rule_analysis(self, result: Any, action: str, reasoning: list[str] | None = None) -> None:
-        """Populate the Rule Explorer's facts / rules / decision sections."""
-        try:
-            decision = str(getattr(result, "decision", "ALLOW")).upper()
-            severity = getattr(result, "severity", 0)
-            category = getattr(result, "category", None)
-            category_label = str(getattr(result, "category_label", "") or "").strip()
-            rule_id = getattr(result, "rule_id", None) or getattr(result, "primary_rule_id", None)
-            rule_name = str(getattr(result, "rule_name", "") or "").strip()
-            labels = reasoning if reasoning is not None else self._reasoning_labels(result)
-
-            # ---- FACTS (redacted evidence only) ----------------------------
-            matched_text = redacted_terms_text(result)
-            detected_categories: list[str] = []
-            for cat_id in list(getattr(result, "categories", None) or []):
-                detected_categories.append(str(cat_id))
-            categories_text = ", ".join(detected_categories) if detected_categories else "none"
-            facts_lines = [
-                f"Matched evidence (redacted): {matched_text}",
-                f"Categories detected: {categories_text}",
-                f"Highest severity: {severity} / 5",
-                f"Thresholds: WARN >= {getattr(result, 'warn_min_severity', self.settings.warn_min_severity)}, "
-                f"BLOCK >= {getattr(result, 'block_min_severity', self.settings.block_min_severity)}",
-            ]
-            self.rule_facts_var.set(sanitize_result_text("\n".join(facts_lines), result))
-
-            # ---- RULES -----------------------------------------------------
-            fired_ids = [str(rid) for rid in (getattr(result, "fired_rule_ids", None) or [])]
-            rule_lines: list[str] = []
-            if rule_id:
-                rule_lines.append(f"Applied rule: {rule_id}" + (f" â€” {rule_name}" if rule_name else ""))
-            else:
-                rule_lines.append("Applied rule: none (default ALLOW policy)")
-            fired_details = list(getattr(result, "fired_rules", None) or [])
-            selected_detail = None
-            for detail in fired_details:
-                if isinstance(detail, dict) and (detail.get("selected") or detail.get("id") == rule_id):
-                    selected_detail = detail
-                    break
-            if isinstance(selected_detail, dict):
-                formula = selected_detail.get("rule_text") or ""
-                if formula:
-                    rule_lines.append(f"IFâ€“THEN: {formula}")
-                if "priority" in selected_detail:
-                    rule_lines.append(f"Priority: {selected_detail.get('priority')}")
-            rule_lines.append("Fired rules: " + (", ".join(fired_ids) if fired_ids else "none"))
-            self.rule_rules_var.set(sanitize_result_text("\n".join(rule_lines), result))
-
-            # ---- DECISION --------------------------------------------------
-            self.rule_decision_var.set(f"Decision: {decision}")
-            label = category_label or (str(category) if category else "No abuse category")
-            summary = f"{label}"
-            if category:
-                summary += f" ({category})"
-            summary += f" Â· severity {severity} / 5"
-            rule_decision = getattr(result, "rule_decision", None)
-            policy_decision = getattr(result, "policy_decision", None)
-            if rule_decision and policy_decision and rule_decision != policy_decision:
-                summary += f" Â· rule outcome {rule_decision}, escalated by policy to {policy_decision}"
-            self.rule_decision_summary_var.set(sanitize_result_text(summary, result))
-            explanation = getattr(result, "explanation", "") or "No explanation was returned."
-            self.rule_explanation_var.set(sanitize_result_text(explanation, result))
-            self.rule_reasoning_var.set(" â†’ ".join(labels) if labels else "(no reasoning path available)")
-
-            if decision == "ALLOW":
-                colors = (COLORS["success_bg"], COLORS["success"])
-            elif decision == "WARN":
-                colors = (COLORS["warning_bg"], COLORS["warning"])
-            elif decision == "BLOCK":
-                colors = (COLORS["danger_bg"], COLORS["danger"])
-            else:
-                colors = (COLORS["neutral_bg"], COLORS["neutral"])
-            self.rules_decision_badge.configure(text=decision, bg=colors[0], fg=colors[1])
-
-            if action == "sent":
-                if decision == "ALLOW":
-                    meta = "Latest check: sent and accepted as benign."
-                elif decision == "WARN":
-                    meta = "Latest check: sent with a warning (not classified as benign)."
-                else:
-                    meta = "Latest check: send attempt rejected â€” blocked."
-            elif action == "blocked_send_attempt":
-                meta = "Latest check: send attempt rejected â€” blocked messages are never sent."
-            else:
-                meta = "Latest check: checked with Check Message (not sent)."
-            if getattr(self, "_analysis_stale", False):
-                meta += " Text has changed since this check."
-            self.rules_latest_meta_var.set(meta)
-        except Exception:  # noqa: BLE001
-            self.log.exception("Updating rule analysis panel failed")
-            self._clear_rule_analysis("Could not display the latest analysis.")
-
-    def _on_rule_select(self, _event: tk.Event | None = None) -> None:
-        try:
-            selection = self.rule_tree.selection()
-            if not selection:
-                return
-            rule_id = selection[0]
-            service = self.knowledge_service
-            rule = None
-            for candidate in getattr(service, "rules", []) or []:
-                if str(getattr(candidate, "id", "")) == str(rule_id):
-                    rule = candidate
-                    break
-            if rule is None:
-                self.rule_detail_var.set("Select a rule to read its full IFâ€“THEN statement and explanation.")
-                return
-            self.rule_detail_var.set(
-                f"{rule.rule_text()}  (priority {rule.priority})\nExplanation: {rule.explanation}"
-            )
-        except Exception:  # noqa: BLE001
-            self.log.exception("Rule selection handling failed")
-
-    def refresh_kb_view(self) -> bool:
-        """Refresh the categories/rules tables, counts, and validation banner."""
-        service = self.knowledge_service
-        categories: list[Any] = []
-        rules: list[Any] = []
-        error = None
-        if service is not None:
-            try:
-                categories = list(getattr(service, "categories", None) or [])
-                rules = list(getattr(service, "rules", None) or [])
-                error = getattr(service, "error", None)
-            except Exception:  # noqa: BLE001
-                self.log.exception("Reading knowledge base failed")
-                error = "Could not read the knowledge base state. See the local log for details."
-        kb = getattr(service, "knowledge_base", None) if service is not None else None
-        if kb is None and service is not None:
-            kb = getattr(service, "kb", None)
-        fallback = bool(getattr(service, "is_fallback", False)) if service is not None else False
-
-        try:
-            self.category_tree.delete(*self.category_tree.get_children())
-            for cat in categories:
-                terms = getattr(cat, "terms", ()) or ()
-                self.category_tree.insert(
-                    "",
-                    "end",
-                    iid=str(cat.id),
-                    values=(
-                        cat.id,
-                        cat.label,
-                        cat.severity,
-                        cat.default_action,
-                        len(terms),
-                        cat.description,
-                    ),
-                )
-        except Exception:  # noqa: BLE001
-            self.log.exception("Populating category table failed")
-
-        try:
-            self.rule_tree.delete(*self.rule_tree.get_children())
-            for rule in rules:
-                self.rule_tree.insert(
-                    "",
-                    "end",
-                    iid=str(rule.id),
-                    values=(rule.id, rule.name, rule.priority, rule.action, rule.rule_text()),
-                )
-        except Exception:  # noqa: BLE001
-            self.log.exception("Populating rule table failed")
-
-        total_terms = sum(len(getattr(cat, "terms", ()) or ()) for cat in categories)
-        name = getattr(kb, "name", "Knowledge base") if kb is not None else "Knowledge base"
-        source = getattr(service, "source_path", None) if service is not None else None
-        count_label = "category" if len(categories) == 1 else "categories"
-        rule_label = "rule" if len(rules) == 1 else "rules"
-        self.category_count_var.set(f"{len(categories)} {count_label} Â· {total_terms} configured terms")
-        self.rule_count_var.set(f"{len(rules)} {rule_label}")
-
-        if kb is None and not categories and not rules:
-            status = "unavailable â€” no valid knowledge base is loaded"
-        elif fallback:
-            status = "active: bundled read-only fallback (user file has a problem)"
-        elif error:
-            status = "active: previous in-memory knowledge base (on-disk file has a problem)"
-        else:
-            status = "active: validated user knowledge base"
-        source_text = f" Â· Source: {source}" if source else ""
-        self.rules_summary_var.set(f"{name} Â· {len(categories)} categories Â· {len(rules)} rules Â· {status}{source_text}")
-
-        if error:
-            self.kb_error_var.set(f"Knowledge base problem: {error}")
-            self.kb_error_label.grid()
-        else:
+            kb = KnowledgeBase.load(self._kb_path())
+            # Collect all terms from all categories
+            rows: list[tuple[str, str, int, str]] = []
+            for cat in kb.categories:
+                for term in cat.terms:
+                    rows.append((term, cat.label, cat.severity, cat.default_action))
+            # Filter by search if provided
+            if search:
+                s = search.lower()
+                rows = [r for r in rows if s in r[0].lower() or s in r[1].lower()]
+            # Clear and repopulate
+            for i in self.kb_tree.get_children():
+                self.kb_tree.delete(i)
+            for word, cat_label, sev, action in rows:
+                self.kb_tree.insert("", "end", values=(word, cat_label, sev, action))
+            self.kb_status_var.set(f"Loaded {len(rows)} word/phrase entries from knowledge base.")
             self.kb_error_var.set("")
-            self.kb_error_label.grid_remove()        # ---- Knowledge Base Manager section --------------------------------
-    def _on_category_select(self, _event: tk.Event | None = None) -> None:
-        selection = self.category_tree.selection()
-        category_id = str(selection[0]) if selection else None
-        self._update_category_terms_display(category_id)
+            self.kb_error_label.grid_remove()
+        except Exception as exc:  # noqa: BLE001 - show friendly error
+            self.kb_status_var.set(f"Could not load knowledge base: {exc}")
+            self.kb_error_var.set(str(exc))
+            self.kb_error_label.grid()
 
-    def _update_category_terms_display(self, category_id: str | None) -> None:
-        if not hasattr(self, "category_terms_var"):
+    def refresh_kb_view(self) -> None:
+        """Refresh the knowledge base view (tree + summary)."""
+        try:
+            self._load_kb_into_tree()
+        except Exception:  # noqa: BLE001 - never crash the UI
+            self.log.exception("Refresh knowledge base view failed")
+
+    def _on_kb_select(self, _event: tk.Event | None = None) -> None:
+        """Enable/disable edit/delete and show detail readout for the selected entry."""
+        selection = self.kb_tree.selection()
+        if not selection:
+            self.kb_add_button.state(["!disabled"])
+            self.kb_edit_button.state(["disabled"])
+            self.kb_delete_button.state(["disabled"])
+            self.kb_word_var.set("â€”")
+            self.kb_cat_var.set("â€”")
+            self.kb_sev_var.set("â€”")
+            self.kb_act_var.set("â€”")
             return
-        service = self.knowledge_service
-        categories = list(getattr(service, "categories", ()) or ()) if service is not None else []
-        if not categories:
-            self.category_terms_var.set("No categories loaded.")
-            return
-        if category_id is None:
-            total = sum(len(getattr(cat, "terms", ()) or ()) for cat in categories)
-            self.category_terms_var.set(
-                f"Select a category above to inspect its {total} configured terms/phrases."
-            )
-            return
-        for cat in categories:
-            if str(cat.id) == category_id:
-                terms = [str(t) for t in (getattr(cat, "terms", ()) or ())]
-                if not terms:
-                    self.category_terms_var.set(f"{cat.label} ({cat.id}): no configured terms.")
-                else:
-                    preview = ", ".join(terms)
-                    self.category_terms_var.set(
-                        f"{cat.label} ({cat.id}) â€” {len(terms)} term(s): {preview}"
-                    )
+        item = selection[0]
+        values = self.kb_tree.item(item, "values")
+        if values:
+            word, cat_label, sev, action = values
+            self.kb_word_var.set(word)
+            self.kb_cat_var.set(cat_label or "â€”")
+            self.kb_sev_var.set(str(sev) if sev is not None else "â€”")
+            self.kb_act_var.set(action or "â€”")
+            self.kb_add_button.state(["disabled"])
+            self.kb_edit_button.state(["!disabled"])
+            self.kb_delete_button.state(["!disabled"])
+
+    def _on_kb_search(self, event: tk.Event | None = None) -> None:
+        self._load_kb_into_tree(search=self.kb_search_var.get())
+
+    def _on_kb_add_clicked(self) -> None:
+        """Open a simple add-word dialog and persist the new entry."""
+        dialog = tk.Toplevel(self)
+        dialog.title("Add Word / Phrase")
+        dialog.geometry("360x280")
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        dialog.grab_set()
+
+        form = ttk.Frame(dialog, padding=12)
+        form.grid(row=0, column=0, sticky="nsew")
+        form.columnconfigure(1, weight=1)
+
+        ttk.Label(form, text="Word / Phrase:").grid(row=0, column=0, sticky="w", pady=2)
+        word_var = tk.StringVar()
+        ttk.Entry(form, textvariable=word_var).grid(row=0, column=1, sticky="ew", pady=2)
+
+        ttk.Label(form, text="Category Label:").grid(row=1, column=0, sticky="w", pady=2)
+        cat_var = tk.StringVar(value="profanity")
+        ttk.Entry(form, textvariable=cat_var).grid(row=1, column=1, sticky="ew", pady=2)
+
+        ttk.Label(form, text="Severity (1-5):").grid(row=2, column=0, sticky="w", pady=2)
+        sev_var = tk.StringVar(value="1")
+        ttk.Entry(form, textvariable=sev_var, width=6).grid(row=2, column=1, sticky="w", pady=2)
+
+        ttk.Label(form, text="Action (WARN/BLOCK):").grid(row=3, column=0, sticky="w", pady=2)
+        act_var = tk.StringVar(value="WARN")
+        act_combo = ttk.Combobox(form, textvariable=act_var, values=["WARN", "BLOCK"], state="readonly", width=10)
+        act_combo.grid(row=3, column=1, sticky="w", pady=2)
+
+        def do_add() -> None:
+            w = word_var.get().strip()
+            c = cat_var.get().strip()
+            try:
+                s = int(sev_var.get())
+            except ValueError:
+                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
                 return
-        self.category_terms_var.set("Select a category above to inspect its configured terms/phrases.")
+            if not (1 <= s <= 5):
+                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
+                return
+            a = act_var.get().strip().upper()
+            if a not in ("WARN", "BLOCK"):
+                messagebox.showerror("Invalid action", "Action must be WARN or BLOCK.", parent=dialog)
+                return
+            if not w:
+                messagebox.showerror("Missing word", "Please enter a word or phrase.", parent=dialog)
+                return
+            # Persist to knowledge base JSON
+            try:
+                ok = self._kb_add_term(w, c, s, a)
+                if ok:
+                    self._load_kb_into_tree()
+                    self._on_kb_select()  # refresh detail display
+                    dialog.destroy()
+                else:
+                    messagebox.showerror("Add failed", "Could not add term to knowledge base.", parent=dialog)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Error", f"Failed to add word: {exc}", parent=dialog)
+                _logger.exception("KB add term failed")
+
+        btns = ttk.Frame(form)
+        btns.grid(row=4, column=0, columnspan=2, pady=12)
+        btns.columnconfigure((0, 1), weight=1)
+        ttk.Button(btns, text="Add", command=do_add).grid(row=0, column=0, padx=6, sticky="ew")
+        ttk.Button(btns, text="Cancel", command=dialog.destroy).grid(row=0, column=1, padx=6, sticky="ew")
+
+    def _kb_add_term(self, term: str, category: str, severity: int, action: str) -> bool:
+        """Add a term to the user knowledge base JSON. Returns True on success."""
+        term = str(term).strip()
+        category = str(category).strip()
+        if not term or not category:
+            return False
+        try:
+            data = self._load_kb_raw()
+            categories = data.setdefault("categories", [])
+            if not isinstance(categories, list):
+                return False
+
+            cat_id = re.sub(r"[^a-z0-9_]+", "_", category.lower()).strip("_")[:40] or "profanity"
+            target: dict[str, Any] | None = None
+            for cat in categories:
+                if not isinstance(cat, dict):
+                    continue
+                if str(cat.get("label", "")).strip().lower() == category.lower() or cat.get("id") == cat_id:
+                    target = cat
+                    break
+
+            if target is None:
+                # Ensure the generated category id is unique.
+                existing_ids = {str(cat.get("id")) for cat in categories if isinstance(cat, dict)}
+                unique_id = cat_id
+                suffix = 2
+                while unique_id in existing_ids:
+                    unique_id = f"{cat_id}_{suffix}"
+                    suffix += 1
+                categories.append(
+                    {
+                        "id": unique_id,
+                        "label": category,
+                        "description": f"User-added category: {category}",
+                        "severity": int(severity),
+                        "default_action": action,
+                        "terms": [term],
+                    }
+                )
+            else:
+                terms = target.setdefault("terms", [])
+                if not isinstance(terms, list):
+                    return False
+                if term in terms:
+                    return True  # already present
+                terms.append(term)
+            return self._save_kb_raw(data)
+        except Exception:  # noqa: BLE001 - never crash the dialog
+            _logger.exception("Failed to add term to knowledge base")
+            return False
+
+    def _on_kb_edit_clicked(self) -> None:
+        """Open an edit dialog for the selected word's severity/category."""
+        selection = self.kb_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        values = self.kb_tree.item(item, "values")
+        if not values:
+            return
+        word, old_cat, old_sev, old_act = values
+
+        dialog = tk.Toplevel(self)
+        dialog.title("Edit Word / Phrase")
+        dialog.geometry("360x280")
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        dialog.grab_set()
+
+        form = ttk.Frame(dialog, padding=12)
+        form.grid(row=0, column=0, sticky="nsew")
+        form.columnconfigure(1, weight=1)
+
+        ttk.Label(form, text="Word / Phrase:").grid(row=0, column=0, sticky="w", pady=2)
+        word_var = tk.StringVar(value=word)
+        w_entry = ttk.Entry(form, textvariable=word_var, state="readonly")
+        w_entry.grid(row=0, column=1, sticky="ew", pady=2)
+
+        ttk.Label(form, text="Category Label:").grid(row=1, column=0, sticky="w", pady=2)
+        cat_var = tk.StringVar(value=old_cat)
+        ttk.Entry(form, textvariable=cat_var).grid(row=1, column=1, sticky="ew", pady=2)
+
+        ttk.Label(form, text="Severity (1-5):").grid(row=2, column=0, sticky="w", pady=2)
+        sev_var = tk.StringVar(value=str(old_sev))
+        ttk.Entry(form, textvariable=sev_var, width=6).grid(row=2, column=1, sticky="w", pady=2)
+
+        ttk.Label(form, text="Action (WARN/BLOCK):").grid(row=3, column=0, sticky="w", pady=2)
+        act_var = tk.StringVar(value=old_act)
+        act_combo = ttk.Combobox(form, textvariable=act_var, values=["WARN", "BLOCK"], state="readonly", width=10)
+        act_combo.grid(row=3, column=1, sticky="w", pady=2)
+
+        def do_edit() -> None:
+            w = word_var.get().strip()
+            c = cat_var.get().strip()
+            try:
+                s = int(sev_var.get())
+            except ValueError:
+                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
+                return
+            if not (1 <= s <= 5):
+                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
+                return
+            a = act_var.get().strip().upper()
+            if a not in ("WARN", "BLOCK"):
+                messagebox.showerror("Invalid action", "Action must be WARN or BLOCK.", parent=dialog)
+                return
+            # Persist the edit
+            try:
+                ok = self._kb_edit_term(w, word, c, s, a)
+                if ok:
+                    self._load_kb_into_tree()
+                    self._on_kb_select()
+                    dialog.destroy()
+                else:
+                    messagebox.showerror("Edit failed", "Could not edit term in knowledge base.", parent=dialog)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Error", f"Failed to edit word: {exc}", parent=dialog)
+                _logger.exception("KB edit term failed")
+
+        btns = ttk.Frame(form)
+        btns.grid(row=4, column=0, columnspan=2, pady=12)
+        btns.columnconfigure((0, 1), weight=1)
+        ttk.Button(btns, text="Save", command=do_edit).grid(row=0, column=0, padx=6, sticky="ew")
+        ttk.Button(btns, text="Cancel", command=dialog.destroy).grid(row=0, column=1, padx=6, sticky="ew")
+
+    def _kb_edit_term(self, term: str, old_term: str, category: str, severity: int, action: str) -> bool:
+        """Edit a term in the user knowledge base JSON. Returns True on success."""
+        term = str(term).strip()
+        old_term = str(old_term or term).strip()
+        category = str(category).strip()
+        if not term or not category:
+            return False
+        try:
+            data = self._load_kb_raw()
+            categories = data.get("categories", [])
+            target: dict[str, Any] | None = None
+            for cat in categories:
+                if isinstance(cat, dict) and old_term in (cat.get("terms") or []):
+                    target = cat
+                    break
+            if target is None:
+                # Not found where expected: add it instead of silently losing it.
+                return self._kb_add_term(term, category, severity, action)
+
+            terms = target.setdefault("terms", [])
+            if term != old_term:
+                if term not in terms:
+                    terms.append(term)
+                terms.remove(old_term)
+            target["label"] = category
+            target["severity"] = int(severity)
+            target["default_action"] = action
+            return self._save_kb_raw(data)
+        except Exception:  # noqa: BLE001 - never crash the dialog
+            _logger.exception("Failed to edit term in knowledge base")
+            return False
+
+    def _on_kb_delete_clicked(self) -> None:
+        """Delete the selected word/phrase from the knowledge base."""
+        selection = self.kb_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        values = self.kb_tree.item(item, "values")
+        if not values:
+            return
+        word, cat_label, sev, action = values
+
+        if not messagebox.askyesno(
+            "Delete Word / Phrase",
+            f"Are you sure you want to delete {word} from the knowledge base?",
+            parent=self,
+        ):
+            return
+
+        try:
+            data = self._load_kb_raw()
+            categories = data.get("categories", [])
+            removed = False
+            for cat in list(categories):
+                if not isinstance(cat, dict):
+                    continue
+                terms = cat.get("terms") or []
+                if word in terms:
+                    terms.remove(word)
+                    if not terms:
+                        # Remove empty category
+                        categories.remove(cat)
+                    removed = True
+                    break
+
+            if not removed:
+                _logger.warning("Attempted to delete '%s' but term not found in KB", word)
+                self.kb_status_var.set(f'Term "{word}" not found in knowledge base.')
+                return
+
+            self._save_kb_raw(data)
+            self._on_kb_select()  # clear detail display
+            self.kb_status_var.set(f'Deleted "{word}" from knowledge base.')
+        except Exception as exc:  # noqa: BLE001
+            _logger.exception("Failed to delete term from knowledge base")
+            self.kb_status_var.set(f"Failed to delete term: {exc}")
+
+    def _on_kb_reload_clicked(self) -> None:
+        """Reload the knowledge base from the user JSON file."""
+        try:
+            ok = self.knowledge_service.reload()
+            if ok:
+                self._load_kb_into_tree()
+                self._on_kb_select()
+                self.kb_status_var.set("Knowledge base reloaded successfully.")
+            else:
+                self.kb_status_var.set(f"Reload failed: {self.knowledge_service.error or 'unknown error'}")
+        except Exception as exc:  # noqa: BLE001
+            _logger.exception("KB reload failed")
+            self.kb_status_var.set(f"Reload failed: {exc}")
+
+    # Convenience alias for tests/scripts; defined after restore_knowledge_base method.
 
     def reload_knowledge_base(self) -> bool:
         """Reload the user knowledge base from disk; rebuild tables and graph."""
@@ -1599,25 +1324,12 @@ class TypeBoardApp(tk.Tk):
             self._analysis_stale = False
             self._clear_rule_analysis()
             self.refresh_kb_view()
-            self.refresh_graph()
-            self.status_panel.clear("Knowledge base reloaded â€” check a message to analyze it with the updated rules.")
-            self._update_graph_path_text(None)
-            try:
-                self.graph_canvas.clear_highlight()
-            except Exception:
-                pass
-            graph = getattr(service, "graph", None)
-            nodes = getattr(graph, "node_count", "?") if graph is not None else "?"
-            edges = getattr(graph, "edge_count", "?") if graph is not None else "?"
-            self.set_status(
-                f"Knowledge base reloaded: {nodes} nodes and {edges} edges; graph rebuilt.", "success"
-            )
+            self.status_panel.clear("Knowledge base reloaded – check a message to analyze it with the updated rules.")
             return True
         # Failed reload: service keeps any previously working state and sets error.
         self.refresh_kb_view()
-        self.refresh_graph()
         self.set_status(
-            "Knowledge base reload failed â€” see the validation message on the Expert System tab.", "error"
+            "Knowledge base reload failed – see the validation message on the Expert System tab.", "error"
         )
         return False
 
@@ -1638,18 +1350,11 @@ class TypeBoardApp(tk.Tk):
             self._analysis_stale = False
             self._clear_rule_analysis()
             self.refresh_kb_view()
-            self.refresh_graph()
-            self.status_panel.clear("Default knowledge base restored â€” check a message to analyze it again.")
-            try:
-                self.graph_canvas.clear_highlight()
-            except Exception:
-                pass
-            self._update_graph_path_text(None)
+            self.status_panel.clear("Default knowledge base restored – check a message to analyze it again.")
             self.set_status("Bundled default knowledge base restored and reloaded.", "success")
             return True
         self.refresh_kb_view()
-        self.refresh_graph()
-        self.set_status("Could not restore the default knowledge base â€” see the Expert System tab.", "error")
+        self.set_status("Could not restore the default knowledge base – see the Expert System tab.", "error")
         return False
 
     # Convenience alias for tests/scripts.
@@ -1661,17 +1366,17 @@ class TypeBoardApp(tk.Tk):
     def _on_restore_kb_clicked(self) -> None:
         self.restore_knowledge_base()
 
-    # ------------------------------------------------------- ANN training tab
+    # ------------------------------------------------------ ANN training tab
     def _build_ann_tab(self) -> None:
         tab = self.tab_ann
         tab.columnconfigure(0, weight=1)
         tab.rowconfigure(3, weight=1)
 
-        header = ttk.Frame(tab)
+        header = ttf.Frame(tab)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         header.columnconfigure(0, weight=1)
-        ttk.Label(header, text="ANN Training & Evaluation", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(
+        ttf.Label(header, text="ANN Training & Evaluation", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttf.Label(
             header,
             text=(
                 "Feed-forward next-word model implemented with NumPy and trained locally on CPU. "
@@ -1695,16 +1400,16 @@ class TypeBoardApp(tk.Tk):
         )
         self.model_banner_label.grid(row=1, column=0, sticky="ew", pady=(0, 10))
 
-        top = ttk.Frame(tab)
+        top = ttf.Frame(tab)
         top.grid(row=2, column=0, sticky="ew")
         top.columnconfigure(0, weight=1)
         top.columnconfigure(1, weight=1)
 
         # ---- metrics card ---------------------------------------------------
-        metrics_card = ttk.Frame(top, style="Card.TFrame", padding=12)
+        metrics_card = ttf.Frame(top, style="Card.TFrame", padding=12)
         metrics_card.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         metrics_card.columnconfigure(0, weight=1)
-        ttk.Label(metrics_card, text="Model & evaluation metrics", style="CardTitle.TLabel").grid(
+        ttf.Label(metrics_card, text="Model & evaluation metrics", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w", pady=(0, 8)
         )
         self.vocab_var = tk.StringVar(value="â€”")
@@ -1722,16 +1427,16 @@ class TypeBoardApp(tk.Tk):
 
         self._metric_vars: dict[str, tk.StringVar] = {}
 
-        def add_tile(parent: ttk.Frame, row: int, col: int, label: str, var: tk.StringVar, **grid_kw: Any) -> None:
-            tile = ttk.Frame(parent, style="Tint.TFrame", padding=(9, 6))
+        def add_tile(parent: ttf.Frame, row: int, col: int, label: str, var: tk.StringVar, **grid_kw: Any) -> None:
+            tile = ttf.Frame(parent, style="Tint.TFrame", padding=(9, 6))
             grid_options: dict[str, Any] = {"sticky": "ew", "padx": 3, "pady": 3}
             grid_options.update(grid_kw)
             tile.grid(row=row, column=col, **grid_options)
-            ttk.Label(tile, text=label, style="TileMuted.TLabel").pack(anchor="w")
-            ttk.Label(tile, textvariable=var, style="TileValue.TLabel", wraplength=150, justify="left").pack(anchor="w")
+            ttf.Label(tile, text=label, style="TileMuted.TLabel").pack(anchor="w")
+            ttf.Label(tile, textvariable=var, style="TileValue.TLabel", wraplength=150, justify="left").pack(anchor="w")
 
         metrics_card.columnconfigure(0, weight=1)
-        tile_grid = ttk.Frame(metrics_card, style="Surface.TFrame")
+        tile_grid = ttf.Frame(metrics_card, style="Surface.TFrame")
         tile_grid.grid(row=1, column=0, sticky="ew")
         for col in range(4):
             tile_grid.columnconfigure(col, weight=1)
@@ -1746,58 +1451,58 @@ class TypeBoardApp(tk.Tk):
         add_tile(tile_grid, 2, 0, "Top-1 accuracy", self.ann_top1_var)
         add_tile(tile_grid, 2, 1, "Top-3 accuracy", self.ann_top3_var)
         add_tile(tile_grid, 2, 2, "Architecture", self.ann_arch_var, columnspan=2, sticky="ew")
-        files_label = ttk.Label(
+        files_label = ttf.Label(
             metrics_card, textvariable=self.ann_files_var, style="CardMuted.TLabel", wraplength=480, justify="left"
         )
         files_label.grid(row=2, column=0, sticky="ew", pady=(7, 0))
 
-        weights_actions = ttk.Frame(metrics_card, style="Surface.TFrame")
+        weights_actions = ttf.Frame(metrics_card, style="Surface.TFrame")
         weights_actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        self.export_weights_button = ttk.Button(
+        self.export_weights_button = ttf.Button(
             weights_actions, text="Export Weights (.txt)â€¦", style="Tool.TButton", command=self._on_export_weights_clicked
         )
         self.export_weights_button.grid(row=0, column=0, padx=(0, 6))
-        self.import_weights_button = ttk.Button(
+        self.import_weights_button = ttf.Button(
             weights_actions, text="Import Weights (.txt)â€¦", style="Tool.TButton", command=self._on_import_weights_clicked
         )
         self.import_weights_button.grid(row=0, column=1, padx=(0, 6))
-        self.open_models_button = ttk.Button(
+        self.open_models_button = ttf.Button(
             weights_actions, text="Open Model Folder", style="Tool.TButton", command=self._on_open_models_folder_clicked
         )
         self.open_models_button.grid(row=0, column=2)
 
         # ---- training controls card ----------------------------------------
-        train_card = ttk.Frame(top, style="Card.TFrame", padding=12)
+        train_card = ttf.Frame(top, style="Card.TFrame", padding=12)
         train_card.grid(row=0, column=1, sticky="nsew")
         train_card.columnconfigure(0, weight=1)
-        ttk.Label(train_card, text="Train / re-train the ANN", style="CardTitle.TLabel").grid(
+        ttf.Label(train_card, text="Train / re-train the ANN", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w", pady=(0, 6)
         )
 
-        ttk.Label(train_card, text="Training corpus", style="CardSection.TLabel").grid(row=1, column=0, sticky="w")
+        ttf.Label(train_card, text="Training corpus", style="CardSection.TLabel").grid(row=1, column=0, sticky="w")
         self.corpus_path_var = tk.StringVar(value="Bundled default corpus")
-        self.corpus_path_label = ttk.Label(
+        self.corpus_path_label = ttf.Label(
             train_card, textvariable=self.corpus_path_var, style="CardMuted.TLabel", wraplength=400, justify="left"
         )
         self.corpus_path_label.grid(row=2, column=0, sticky="ew", pady=(1, 4))
-        self.import_button = ttk.Button(
+        self.import_button = ttf.Button(
             train_card, text="Import Training Textâ€¦", style="Tool.TButton", command=self._on_import_clicked
         )
         self.import_button.grid(row=3, column=0, sticky="w", pady=(0, 8))
 
         self.epochs_override_var = tk.StringVar(value="")
         self.default_epochs_var = tk.StringVar(value="Leave blank to use the configured default (20 epochs).")
-        epochs_row = ttk.Frame(train_card, style="Surface.TFrame")
+        epochs_row = ttf.Frame(train_card, style="Surface.TFrame")
         epochs_row.grid(row=4, column=0, sticky="ew")
-        ttk.Label(epochs_row, text="Epochs override", style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
-        self.epochs_entry = ttk.Entry(epochs_row, textvariable=self.epochs_override_var, width=7)
+        ttf.Label(epochs_row, text="Epochs override", style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
+        self.epochs_entry = ttf.Entry(epochs_row, textvariable=self.epochs_override_var, width=7)
         self.epochs_entry.grid(row=0, column=1, padx=(8, 0), sticky="w")
-        ttk.Label(
+        ttf.Label(
             train_card, textvariable=self.default_epochs_var, style="CardMuted.TLabel", wraplength=400, justify="left"
         ).grid(row=5, column=0, sticky="ew", pady=(2, 7))
 
         self.online_training_var = tk.BooleanVar(value=self.online_training_enabled)
-        self.online_training_check = ttk.Checkbutton(
+        self.online_training_check = ttf.Checkbutton(
             train_card,
             text="Train on typed words at runtime",
             variable=self.online_training_var,
@@ -1805,23 +1510,30 @@ class TypeBoardApp(tk.Tk):
         )
         self.online_training_check.grid(row=6, column=0, sticky="w", pady=(0, 6))
 
-        train_actions = ttk.Frame(train_card, style="Surface.TFrame")
+        train_actions = ttf.Frame(train_card, style="Surface.TFrame")
         train_actions.grid(row=7, column=0, sticky="ew", pady=(0, 8))
-        self.train_button = ttk.Button(
+        self.train_button = ttf.Button(
             train_actions, text="Train Model", style="Accent.TButton", command=self._on_train_clicked
         )
         self.train_button.grid(row=0, column=0, padx=(0, 6))
-        self.stop_button = ttk.Button(
+        self.stop_button = ttf.Button(
             train_actions, text="Stop Training", style="Danger.TButton", command=self._on_stop_clicked, state="normal"
         )
         self.stop_button.grid(row=0, column=1)
+        self.fresh_model_button = ttf.Button(
+            train_actions,
+            text="Start Fresh Personal Model",
+            style="Tool.TButton",
+            command=self._on_start_fresh_model_clicked,
+        )
+        self.fresh_model_button.grid(row=0, column=2, padx=(6, 0))
 
-        self.training_progress = ttk.Progressbar(
+        self.training_progress = ttf.Progressbar(
             train_card, orient="horizontal", mode="determinate", maximum=100.0, value=0.0
         )
         self.training_progress.grid(row=8, column=0, sticky="ew")
         self.progress_text_var = tk.StringVar(value="Idle")
-        self.progress_text_label = ttk.Label(
+        self.progress_text_label = ttf.Label(
             train_card, textvariable=self.progress_text_var, style="CardMuted.TLabel", wraplength=400, justify="left"
         )
         self.progress_text_label.grid(row=9, column=0, sticky="w", pady=(2, 4))
@@ -1840,29 +1552,29 @@ class TypeBoardApp(tk.Tk):
         self.training_status_label.grid(row=10, column=0, sticky="ew")
 
         # ---- epoch log card -------------------------------------------------
-        log_card = ttk.Frame(tab, style="Card.TFrame", padding=10)
+        log_card = ttf.Frame(tab, style="Card.TFrame", padding=10)
         log_card.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
         log_card.columnconfigure(0, weight=1)
         log_card.rowconfigure(1, weight=1)
-        log_header = ttk.Frame(log_card, style="Surface.TFrame")
+        log_header = ttf.Frame(log_card, style="Surface.TFrame")
         log_header.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         log_header.columnconfigure(0, weight=1)
-        ttk.Label(log_header, text="Epoch log", style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(
+        ttf.Label(log_header, text="Epoch log", style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
+        ttf.Label(
             log_header,
             text="Per-epoch training / validation loss and accuracy. Messages are never logged.",
             style="CardMuted.TLabel",
         ).grid(row=0, column=1, sticky="e")
-        log_frame = ttk.Frame(log_card, style="Surface.TFrame")
+        log_frame = ttf.Frame(log_card, style="Surface.TFrame")
         log_frame.grid(row=1, column=0, sticky="nsew")
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(0, weight=1)
         self.training_log = tk.Text(log_frame, height=6, wrap="none", state="disabled", takefocus=False)
         style_text_widget(self.training_log, mono=True, size=9, readonly=True)
         self.training_log.grid(row=0, column=0, sticky="nsew")
-        log_vsb = ttk.Scrollbar(log_frame, orient="vertical", command=self.training_log.yview)
+        log_vsb = ttf.Scrollbar(log_frame, orient="vertical", command=self.training_log.yview)
         log_vsb.grid(row=0, column=1, sticky="ns")
-        log_hsb = ttk.Scrollbar(log_frame, orient="horizontal", command=self.training_log.xview)
+        log_hsb = ttf.Scrollbar(log_frame, orient="horizontal", command=self.training_log.xview)
         log_hsb.grid(row=1, column=0, sticky="ew")
         self.training_log.configure(yscrollcommand=log_vsb.set, xscrollcommand=log_hsb.set)
 
@@ -1875,7 +1587,7 @@ class TypeBoardApp(tk.Tk):
         except tk.TclError:
             pass
 
-    # -------------------------------------------------------- ANN helpers
+    # ----------------------------------------------------- ANN helpers
     def _default_corpus_path(self) -> Path | None:
         service = self.model_service
         if service is not None:
@@ -1949,6 +1661,8 @@ class TypeBoardApp(tk.Tk):
                 self.stop_button.configure(state="normal")
                 self.import_button.configure(state="disabled")
                 self.epochs_entry.configure(state="disabled")
+                if hasattr(self, "fresh_model_button"):
+                    self.fresh_model_button.configure(state="disabled")
                 if hasattr(self, "online_training_check"):
                     self.online_training_check.configure(state="disabled")
             else:
@@ -1958,6 +1672,8 @@ class TypeBoardApp(tk.Tk):
                 )
                 self.import_button.configure(state="normal")
                 self.epochs_entry.configure(state="normal")
+                if hasattr(self, "fresh_model_button"):
+                    self.fresh_model_button.configure(state="normal")
                 if hasattr(self, "online_training_check"):
                     self.online_training_check.configure(state="normal")
         except (tk.TclError, AttributeError):
@@ -2103,7 +1819,7 @@ class TypeBoardApp(tk.Tk):
             emb = _as_int(metadata.get("embedding_dim")) or _as_int(config_meta.get("embedding_dim"))
             hidden = _as_int(metadata.get("hidden_dim")) or _as_int(config_meta.get("hidden_dim"))
             if emb is not None and hidden is not None and vocab_size is not None:
-                self.ann_arch_var.set(f"{emb} emb â†’ {hidden} ReLU â†’ {vocab_size} softmax")
+                self.ann_arch_var.set(f"{emb} emb –> {hidden} ReLU –> {vocab_size} softmax")
             elif metadata.get("architecture"):
                 self.ann_arch_var.set(str(metadata.get("architecture")))
             else:
@@ -2124,19 +1840,19 @@ class TypeBoardApp(tk.Tk):
             if warning:
                 self.model_banner_label.configure(bg=COLORS["warning_bg"], fg=COLORS["warning"])
                 self.model_status_var.set(
-                    f"Model loaded with a warning â€” version {version} Â· vocabulary {vocab_size or 'â€”'} Â· "
-                    f"context length {ctx if ctx is not None else 'â€”'}. {warning}"
+                    f"Model loaded with a warning – version {version} – vocabulary {vocab_size or '—'} – "
+                    f"context length {ctx if ctx is not None else '—'}. {warning}"
                 )
             else:
                 self.model_banner_label.configure(bg=COLORS["success_bg"], fg=COLORS["success"])
                 self.model_status_var.set(
-                    f"Model loaded â€” version {version} Â· vocabulary {vocab_size or 'â€”'} Â· "
-                    f"context length {ctx if ctx is not None else 'â€”'} Â· ready for local prediction."
+                    f"Model loaded – version {version} – vocabulary {vocab_size or '—'} – "
+                    f"context length {ctx if ctx is not None else '—'} – ready for local prediction."
                 )
             if not self._log_seeded:
                 self._append_training_log(
                     "Loaded model metadata: "
-                    + f"vocab {vocab_size or 'â€”'}, context {ctx if ctx is not None else 'â€”'}, "
+                    + f"vocab {vocab_size or '—'}, context {ctx if ctx is not None else '—'}, "
                     + f"train loss {self._format_loss(train_loss)}, val loss {self._format_loss(val_loss)}, "
                     + f"top-1 {self._format_acc(top1)}, top-3 {self._format_acc(top3)}."
                 )
@@ -2159,7 +1875,7 @@ class TypeBoardApp(tk.Tk):
             else:
                 self.model_banner_label.configure(bg=COLORS["warning_bg"], fg=COLORS["warning"])
                 self.model_status_var.set(
-                    "No trained model is loaded yet. Click Train Model to train one from the local corpus â€” "
+                    "No trained model is loaded yet. Click Train Model to train one from the local corpus – "
                     "the rest of the app remains usable."
                 )
             if not self._log_seeded:
@@ -2172,7 +1888,7 @@ class TypeBoardApp(tk.Tk):
         self._update_corpus_display()
         default_epochs = _as_int(_mapping_get(self.settings.model_config, "epochs")) or 20
         self.default_epochs_var.set(
-            f"Leave blank to use the configured default ({default_epochs}); range 1â€“500."
+            f"Leave blank to use the configured default ({default_epochs}); range 1–500."
         )
 
         if hasattr(self, "train_button"):
@@ -2184,16 +1900,14 @@ class TypeBoardApp(tk.Tk):
                         "Model ready. Re-training overwrites the saved weights and metadata when a run completes.",
                         "info",
                     )
-                    self.progress_text_var.set("Idle â€” using loaded model")
+                    self.progress_text_var.set("Idle – using loaded model")
             else:
                 if self.last_training_error is None:
                     self._set_training_status(
-                        "No trained model yet â€” click Train Model to get started (local CPU training).",
+                        "No trained model yet – click Train Model to get started (local CPU training).",
                         "warning",
                     )
-                    self.progress_text_var.set("Idle â€” no model loaded")
-        self._update_context_warning()
-        self._update_summary_bar()
+                    self.progress_text_var.set("Idle – no model loaded")
         return is_loaded
 
     # ---------------------------------------------------- training lifecycle
@@ -2486,7 +2200,8 @@ class TypeBoardApp(tk.Tk):
             self.training_progress.configure(value=pct)
         except tk.TclError:
             pass
-        self.progress_text_var.set(f"Epoch {epoch} / {total} ({pct:.0f}%)" if total else f"Epoch {epoch} ({pct:.0f}%)")
+        self.progress_text_var.set(f"Epoch {epoch} / {total} ({pct:.0f}%)" if total else f"Epoch {epoch} ({pct:.0f}%)"
+)
         train_loss = _as_float(payload.get("train_loss"))
         val_loss = _as_float(payload.get("val_loss"))
         train_top1 = _as_float(payload.get("train_top1_accuracy"))
@@ -2513,7 +2228,7 @@ class TypeBoardApp(tk.Tk):
                 self.stop_button.configure(state="disabled")
             except tk.TclError:
                 pass
-            self._set_training_status("Stop requested â€” finishing the current epoch, then exporting weightsâ€¦", "warning")
+            self._set_training_status("Stop requested – finishing the current epoch, then exporting weightsâ€¦", "warning")
             self.progress_text_var.set("Stopping after the current epochâ€¦")
             self._append_training_log("Stop requested by user; training will end after the current epoch.")
             self.set_status("Stopping training after the current epochâ€¦", "warning")
@@ -2534,7 +2249,7 @@ class TypeBoardApp(tk.Tk):
                 f"Runtime training stopped ({service.online_updates} word update(s)). Exported weights: {joined}"
             )
             self._set_training_status(f"Training stopped. Weights exported to {saved_paths[-1]}.", "success")
-            self.progress_text_var.set("Stopped â€” weights exported to model_weights.txt")
+            self.progress_text_var.set("Stopped – weights exported to model_weights.txt")
             self.set_status(f"Runtime training stopped; weights exported to {saved_paths[-1]}.", "success")
             self.refresh_model_view(force_load=False)
         except Exception as exc:  # noqa: BLE001
@@ -2574,16 +2289,16 @@ class TypeBoardApp(tk.Tk):
             )
             summary = (
                 f"Training stopped early after {epochs_completed} of {configured_epochs} epochs. "
-                f"Val loss {self._format_loss(val_loss)} Â· val top-1 {self._format_acc(top1)} Â· "
+                f"Val loss {self._format_loss(val_loss)} – val top-1 {self._format_acc(top1)} – "
                 f"val top-3 {self._format_acc(top3)}."
             )
             level = "warning"
         else:
             completed = epochs_completed if epochs_completed is not None else configured_epochs
-            self.progress_text_var.set(f"Training complete â€” {completed if completed is not None else '?'} epochs")
+            self.progress_text_var.set(f"Training complete – {completed if completed is not None else '?'} epochs")
             summary = (
-                f"Training complete. Train loss {self._format_loss(train_loss)} Â· val loss {self._format_loss(val_loss)} Â· "
-                f"val top-1 {self._format_acc(top1)} Â· val top-3 {self._format_acc(top3)}."
+                f"Training complete. Train loss {self._format_loss(train_loss)} – val loss {self._format_loss(val_loss)} – "
+                f"val top-1 {self._format_acc(top1)} – val top-3 {self._format_acc(top3)}."
             )
             level = "success"
 
@@ -2614,7 +2329,6 @@ class TypeBoardApp(tk.Tk):
             level = "danger"
         self._set_training_status(summary, level)
         self.set_status(summary, "warning" if level == "warning" else ("error" if level == "danger" else "success"))
-        self._update_summary_bar()
 
     def _handle_training_error(self, detail: str) -> None:
         self.last_training_error = detail
@@ -2622,15 +2336,14 @@ class TypeBoardApp(tk.Tk):
         friendly = detail.strip() or "Unknown training error"
         if len(friendly) > 320:
             friendly = friendly[:317] + "â€¦"
-        self.progress_text_var.set("Training failed â€” see message below")
+        self.progress_text_var.set("Training failed – see message below")
         self._set_training_status(f"Training failed: {friendly}", "danger")
         self._append_training_log(f"ERROR: {friendly}")
-        self.set_status("Training failed â€” see the ANN Training tab and local log for details.", "error")
+        self.set_status("Training failed – see the ANN Training tab and local log for details.", "error")
         try:
             self.refresh_model_view(force_load=False)
         except Exception:  # noqa: BLE001
             self.log.exception("Refreshing model view after training error failed")
-        self._update_summary_bar()
 
     def _on_train_clicked(self) -> None:
         self.start_training()
@@ -2638,151 +2351,69 @@ class TypeBoardApp(tk.Tk):
     def _on_stop_clicked(self) -> None:
         self.stop_training()
 
+    def _on_start_fresh_model_clicked(self) -> None:
+        self.start_fresh_personal_model()
+
+    def start_fresh_personal_model(self) -> bool:
+        """Replace the model with an empty one that learns from this user's typing."""
+        if self.training_active:
+            self.set_status("Stop the current training run before starting a fresh model.", "warning")
+            return False
+        if not messagebox.askyesno(
+            "Start Fresh Personal Model",
+            "This replaces the current next-word model with an empty model.\n\n"
+            "Its vocabulary starts empty and grows with the words you type, so it learns "
+            "your own patterns. You can re-train from the corpus afterwards if you want "
+            "the full bundled model back.\n\n"
+            "Continue?",
+            parent=self,
+        ):
+            return False
+        service = self.model_service
+        if service is None:
+            self.set_status("Model service unavailable.", "error")
+            return False
+        try:
+            service.start_fresh_personal_model()
+        except Exception as exc:  # noqa: BLE001 - never crash the UI
+            self.log.exception("Starting a fresh personal model failed")
+            self.set_status(f"Could not start a fresh model: {exc}", "error")
+            return False
+        self._online_trained_token_count = 0
+        self.refresh_model_view(force_load=False)
+        self.refresh_predictions()
+        self._set_training_status(
+            "Fresh personal model started with an empty vocabulary – it grows as you type.",
+            "info",
+        )
+        self.set_status("Fresh personal model started. Vocabulary will grow as you type.", "success")
+        return True
+
     def _on_import_clicked(self) -> None:
         self.import_training_corpus()
 
-    # ------------------------------------------------- settings & about tab
-    def _build_settings_tab(self) -> None:
-        tab = self.tab_settings
-        tab.columnconfigure(0, minsize=375)
-        tab.columnconfigure(1, weight=1)
+    # --------------------------------------------------------------- about tab
+    def _build_about_tab(self) -> None:
+        tab = self.tab_about
+        tab.columnconfigure(0, weight=1)
         tab.rowconfigure(0, weight=1)
 
-        settings_card = ttk.Frame(tab, style="Card.TFrame", padding=14)
-        settings_card.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        settings_card.columnconfigure(0, weight=1)
-
-        ttk.Label(settings_card, text="Settings", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            settings_card,
-            text="Values are validated against safe ranges and saved locally in your user folder.",
-            style="CardMuted.TLabel",
-            wraplength=330,
-            justify="left",
-        ).grid(row=1, column=0, sticky="ew", pady=(2, 10))
-
-        prediction_defaults = self.settings.defaults.get("prediction", {}) if isinstance(self.settings.defaults, Mapping) else {}
-        self.context_min = int(prediction_defaults.get("context_length_min", 1))
-        self.context_max = int(prediction_defaults.get("context_length_max", 8))
-        self.topk_min = int(prediction_defaults.get("top_k_min", 1))
-        self.topk_max = int(prediction_defaults.get("top_k_max", 10))
-
-        self.settings_context_var = tk.StringVar(value=str(self.settings.context_length))
-        self.settings_topk_var = tk.StringVar(value=str(self.settings.top_k))
-        self.settings_warn_var = tk.StringVar(value=str(self.settings.warn_min_severity))
-        self.settings_block_var = tk.StringVar(value=str(self.settings.block_min_severity))
-        self.settings_message_var = tk.StringVar(value="")
-        self.context_warning_var = tk.StringVar(value="")
-
-        row = 2
-
-        def add_setting(title: str, hint: str, var: tk.StringVar, low: int, high: int) -> None:
-            nonlocal row
-            head = ttk.Frame(settings_card, style="Surface.TFrame")
-            head.grid(row=row, column=0, sticky="ew", pady=(6, 0))
-            head.columnconfigure(0, weight=1)
-            ttk.Label(head, text=title, style="CardSection.TLabel").grid(row=0, column=0, sticky="w")
-            spin = ttk.Spinbox(head, from_=low, to=high, increment=1, textvariable=var, width=7)
-            spin.grid(row=0, column=1, sticky="e")
-            row += 1
-            ttk.Label(
-                settings_card, text=hint, style="CardMuted.TLabel", wraplength=330, justify="left"
-            ).grid(row=row, column=0, sticky="ew", pady=(1, 2))
-            row += 1
-
-        add_setting(
-            "Context length",
-            f"Previous words used as context ({self.context_min}â€“{self.context_max}). Changing this requires retraining.",
-            self.settings_context_var,
-            self.context_min,
-            self.context_max,
-        )
-        add_setting(
-            "Top-k suggestions",
-            f"Number of next-word suggestions shown on Smart Keyboard ({self.topk_min}â€“{self.topk_max}).",
-            self.settings_topk_var,
-            self.topk_min,
-            self.topk_max,
-        )
-        add_setting(
-            "WARN severity threshold",
-            "Messages with detected severity at or above this value receive WARN (1â€“5). Thresholds can escalate decisions but do not downgrade explicit KB rules.",
-            self.settings_warn_var,
-            1,
-            5,
-        )
-        add_setting(
-            "BLOCK severity threshold",
-            "Messages with severity at or above this value are BLOCKED (1â€“5; >= WARN). Escalates policy without relaxing explicit KB rules.",
-            self.settings_block_var,
-            1,
-            5,
-        )
-
-        self.save_settings_button = ttk.Button(
-            settings_card, text="Save Settings", style="Accent.TButton", command=self._on_save_settings_clicked
-        )
-        self.save_settings_button.grid(row=row, column=0, sticky="w", pady=(12, 6))
-        row += 1
-
-        self.settings_message_label = tk.Label(
-            settings_card,
-            textvariable=self.settings_message_var,
-            bg=COLORS["surface"],
-            fg=COLORS["text_muted"],
-            font=ui_font(9),
-            anchor="w",
-            justify="left",
-            wraplength=330,
-        )
-        self.settings_message_label.grid(row=row, column=0, sticky="ew", pady=(0, 4))
-        row += 1
-
-        self.context_warning_label = tk.Label(
-            settings_card,
-            textvariable=self.context_warning_var,
-            bg=COLORS["warning_bg"],
-            fg=COLORS["warning"],
-            font=ui_font(9, "bold"),
-            anchor="w",
-            justify="left",
-            padx=8,
-            pady=6,
-            wraplength=318,
-        )
-        self.context_warning_label.grid(row=row, column=0, sticky="ew", pady=(0, 8))
-        self.context_warning_label.grid_remove()
-        row += 1
-
-        ttk.Separator(settings_card, orient="horizontal").grid(row=row, column=0, sticky="ew", pady=(4, 8))
-        row += 1
-        ttk.Label(
-            settings_card,
-            text=(
-                "Privacy: all text processing is local. Messages are never transmitted or written to logs; "
-                "only technical events go to the local log file. No account, API key, or internet connection is used."
-            ),
-            style="CardMuted.TLabel",
-            wraplength=330,
-            justify="left",
-        ).grid(row=row, column=0, sticky="ew")
-
         # ---- About card -----------------------------------------------------
-        about_card = ttk.Frame(tab, style="Card.TFrame", padding=12)
-        about_card.grid(row=0, column=1, sticky="nsew")
+        about_card = ttf.Frame(tab, style="Card.TFrame", padding=12)
+        about_card.grid(row=0, column=0, sticky="nsew")
         about_card.columnconfigure(0, weight=1)
         about_card.rowconfigure(1, weight=1)
-        ttk.Label(about_card, text="About TypeBoard", style="CardTitle.TLabel").grid(
+        ttf.Label(about_card, text="About TypeBoard", style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w", pady=(0, 6)
         )
-        about_frame = ttk.Frame(about_card, style="Surface.TFrame")
+        about_frame = ttf.Frame(about_card, style="Surface.TFrame")
         about_frame.grid(row=1, column=0, sticky="nsew")
         about_frame.columnconfigure(0, weight=1)
         about_frame.rowconfigure(0, weight=1)
         self.about_text = tk.Text(about_frame, wrap="word", state="disabled", takefocus=False)
         style_text_widget(self.about_text, size=10, readonly=True)
         self.about_text.grid(row=0, column=0, sticky="nsew")
-        about_vsb = ttk.Scrollbar(about_frame, orient="vertical", command=self.about_text.yview)
+        about_vsb = ttf.Scrollbar(about_frame, orient="vertical", command=self.about_text.yview)
         about_vsb.grid(row=0, column=1, sticky="ns")
         self.about_text.configure(yscrollcommand=about_vsb.set)
 
@@ -2794,172 +2425,62 @@ class TypeBoardApp(tk.Tk):
         model_weights = active_weights or (paths.user_models_dir / "model_weights.txt")
         model_meta = active_meta or (paths.user_models_dir / "model_meta.json")
         return (
-            f"{APP_NAME} v{self.version} â€” Offline Educational Prototype\n"
+            f"{APP_NAME} v{self.version} – Offline Educational Prototype\n"
             "============================================================\n\n"
+
             "TypeBoard is a desktop keyboard simulator demonstrating two different AI approaches:\n"
-            "  â€¢ Next-word prediction: a feed-forward Artificial Neural Network (ANN) implemented\n"
+            "  – Next-word prediction: a feed-forward Artificial Neural Network (ANN) implemented\n"
             "    from scratch with NumPy and trained on a local sentence corpus.\n"
-            "  â€¢ Abusive-language detection: a Knowledge-Based Expert System (KBES) driven by a\n"
-            "    human-editable JSON knowledge base with facts, IFâ€“THEN rules, priorities,\n"
+            "  – Abusive-language detection: a Knowledge-Based Expert System (KBES) driven by a\n"
+            "    human-editable JSON knowledge base with facts, IF–THEN rules, priorities,\n"
             "    explanations, and a real knowledge graph drawn on a Tkinter Canvas.\n\n"
+
             "PRIVACY & OFFLINE USE\n"
             "----------------------\n"
-            "  â€¢ All text processing happens locally on this computer.\n"
-            "  â€¢ No network requests, cloud inference, accounts, API keys, or telemetry.\n"
-            "  â€¢ Message content is never logged. Only technical events are written to the\n"
+            "  – All text processing happens locally on this computer.\n"
+            "  – No network requests, cloud inference, accounts, API keys, or telemetry.\n"
+            "  – Message content is never logged. Only technical events are written to the\n"
             "    local log file listed below.\n"
-            "  â€¢ 'Send / Accept Message' is a local simulation; no real message leaves the app.\n\n"
+            "  – 'Send / Accept Message' is a local simulation; no real message leaves the app.\n\n"
+
             "LIMITATIONS\n"
             "-----------\n"
-            "  â€¢ Educational prototype only â€” not production-grade moderation or prediction.\n"
-            "  â€¢ Lexicon/rule-based detection cannot understand sarcasm, quotation, reclaimed\n"
+            "  – Educational prototype only – not production-grade moderation or prediction.\n"
+            "  – Lexicon/rule-based detection cannot understand sarcasm, quotation, reclaimed\n"
             "    language, context, or all multilingual text.\n"
-            "  â€¢ Predictions are only as broad as the training corpus. The bundled starter\n"
+            "  – Predictions are only as broad as the training corpus. The bundled starter\n"
             "    corpus is small and intentionally modest.\n"
-            "  â€¢ Context length changes require retraining the ANN before they take effect.\n\n"
+            "  – Context length changes require retraining the ANN before they take effect.\n\n"
+
             "EDITING LOCAL DATA SAFELY\n"
             "-------------------------\n"
-            f"  â€¢ User knowledge base (UTF-8 JSON):\n      {paths.user_knowledge_base}\n"
+            f"  – User knowledge base (UTF-8 JSON):\n      {paths.user_knowledge_base}\n"
             "      Back up the file, edit it with a UTF-8 plain-text editor, and keep valid JSON.\n"
             "      Then use 'Reload Knowledge Base' in Expert System / Rules. Malformed JSON\n"
             "      shows a validation error, keeps the previous working rules, and never crashes.\n"
             "      'Restore Defaults' copies the bundled read-only JSON back into your user folder.\n"
-            f"  â€¢ Bundled read-only defaults: {paths.bundled_data_dir}\n"
-            f"  â€¢ User training corpus copy: {paths.user_corpus_file}\n"
-            f"  â€¢ Imported corpora folder: {paths.user_corpus_dir}\n"
-            f"  â€¢ User dictionary copy: {paths.user_dictionary_file}\n"
-            f"  â€¢ User settings: {paths.settings_file}\n"
-            f"  â€¢ Trained ANN model: {model_weights}\n      and metadata {model_meta}\n"
+            f"  – Bundled read-only defaults: {paths.bundled_data_dir}\n"
+            f"  – User training corpus copy: {paths.user_corpus_file}\n"
+            f"  – Imported corpora folder: {paths.user_corpus_dir}\n"
+            f"  – User dictionary copy: {paths.user_dictionary_file}\n"
+            f"  – User settings: {paths.settings_file}\n"
+            f"  – Trained ANN model: {model_weights}\n      and metadata {model_meta}\n"
             "      Both files are written together and may be copied as a pair to transport the model.\n"
-            f"  â€¢ Local log file (technical events only): {paths.log_file}\n\n"
+            f"  – Local log file (technical events only): {paths.log_file}\n\n"
+
             "RULES OF THE MODERATION SIMULATION\n"
             "----------------------------------\n"
-            "  â€¢ ALLOW: no configured abusive term was detected; the message can be sent.\n"
-            "  â€¢ WARN: lower-severity abuse was detected; edit the text or send with a warning.\n"
-            "  â€¢ BLOCK: high-severity abuse was detected; the message is never accepted or sent.\n"
-            "  â€¢ Editing and deleting your own text is always allowed in the composition area.\n"
+            "  – ALLOW: no configured abusive term was detected; the message can be sent.\n"
+            "  – WARN: lower-severity abuse was detected; edit the text or send with a warning.\n"
+            "  – BLOCK: high-severity abuse was detected; the message is never accepted or sent.\n"
+            "  – Editing and deleting your own text is always allowed in the composition area.\n"
         )
 
-    def refresh_settings_view(self) -> None:
+    def refresh_about_view(self) -> None:
         try:
-            self.settings_context_var.set(str(self.settings.context_length))
-            self.settings_topk_var.set(str(self.settings.top_k))
-            self.settings_warn_var.set(str(self.settings.warn_min_severity))
-            self.settings_block_var.set(str(self.settings.block_min_severity))
-            self.settings_message_var.set("")
-            self._set_settings_message_colors("neutral")
             self._set_readonly_text(self.about_text, self._build_about_text())
-            self._update_context_warning()
         except Exception:  # noqa: BLE001
-            self.log.exception("Refreshing settings view failed")
-
-    def _set_settings_message_colors(self, level: str) -> None:
-        colors = {
-            "neutral": COLORS["text_muted"],
-            "success": COLORS["success"],
-            "warning": COLORS["warning"],
-            "error": COLORS["danger"],
-            "danger": COLORS["danger"],
-            "info": COLORS["info"],
-        }
-        try:
-            self.settings_message_label.configure(fg=colors.get(level, COLORS["text_muted"]))
-        except tk.TclError:
-            pass
-
-    def _parse_settings_form(self) -> tuple[dict[str, int] | None, str | None]:
-        def parse(name: str, raw: str, low: int, high: int) -> int:
-            text = str(raw).strip()
-            if not re.fullmatch(r"[+-]?\d+", text):
-                raise ValueError(f"{name} must be a whole number between {low} and {high}.")
-            value = int(text)
-            if not (low <= value <= high):
-                raise ValueError(f"{name} must be between {low} and {high}.")
-            return value
-
-        try:
-            context = parse("Context length", self.settings_context_var.get(), self.context_min, self.context_max)
-            top_k = parse("Top-k suggestions", self.settings_topk_var.get(), self.topk_min, self.topk_max)
-            warn = parse("WARN threshold", self.settings_warn_var.get(), 1, 5)
-            block = parse("BLOCK threshold", self.settings_block_var.get(), 1, 5)
-        except ValueError as exc:
-            return None, str(exc)
-        if warn > block:
-            return None, "WARN threshold cannot be greater than BLOCK threshold."
-        return {"context_length": context, "top_k": top_k, "warn_min_severity": warn, "block_min_severity": block}, None
-
-    def apply_settings(self) -> bool:
-        """Validate, persist, and apply the Settings form values."""
-        values, error = self._parse_settings_form()
-        if error or values is None:
-            message = error or "Settings are invalid."
-            self.settings_message_var.set(message)
-            self._set_settings_message_colors("error")
-            self.set_status(f"Settings not saved: {message}", "error")
-            return False
-        try:
-            self.settings.update(**values)
-            self.settings.save()
-        except (ValueError, OSError) as exc:
-            message = f"Settings could not be saved: {exc}"
-            self.settings_message_var.set(message)
-            self._set_settings_message_colors("error")
-            self.set_status("Settings could not be saved. See the Settings tab for details.", "error")
-            return False
-        except Exception:  # noqa: BLE001
-            self.log.exception("Applying settings failed")
-            message = "Settings could not be saved due to an unexpected error. Details were written to the local log."
-            self.settings_message_var.set(message)
-            self._set_settings_message_colors("error")
-            self.set_status(message, "error")
-            return False
-
-        # Apply moderation thresholds to the live engine.
-        service = self.knowledge_service
-        if service is not None:
-            try:
-                service.set_thresholds(self.settings.warn_min_severity, self.settings.block_min_severity)
-            except Exception:  # noqa: BLE001
-                self.log.exception("Applying thresholds to knowledge service failed")
-
-        # Refresh top-k predictions immediately and reflect the new thresholds.
-        self.refresh_predictions()
-        self._update_context_warning()
-        self._update_summary_bar()
-
-        saved_msg = f"Settings saved locally to {self.paths.settings_file.name}. Top-k suggestions updated; new thresholds apply to the next Check / Send."
-        self.settings_message_var.set(saved_msg)
-        mismatch = self.context_warning_var.get().strip()
-        if mismatch:
-            self._set_settings_message_colors("warning")
-            self.set_status(f"Settings saved. Warning: {mismatch}", "warning")
-        else:
-            self._set_settings_message_colors("success")
-            self.set_status("Settings saved locally and applied.", "success")
-        return True
-
-    def _update_context_warning(self) -> None:
-        if not hasattr(self, "context_warning_label"):
-            return
-        model_ctx = self._model_context_length()
-        settings_ctx = _as_int(getattr(self.settings, "context_length", None))
-        text = ""
-        if model_ctx is not None and settings_ctx is not None and model_ctx != settings_ctx:
-            text = (
-                f"Retraining required: settings context length is {settings_ctx}, but the loaded model was "
-                f"trained with context length {model_ctx}. Train / re-train on the ANN Training tab to apply it."
-            )
-        self.context_warning_var.set(text)
-        try:
-            if text:
-                self.context_warning_label.grid()
-            else:
-                self.context_warning_label.grid_remove()
-        except tk.TclError:
-            pass
-
-    def _on_save_settings_clicked(self) -> None:
-        self.apply_settings()
+            self.log.exception("Refreshing about view failed")
 
     # ------------------------------------------------------------- shutdown
     def on_close(self) -> None:
@@ -2980,10 +2501,26 @@ class TypeBoardApp(tk.Tk):
                 except Exception:  # noqa: BLE001
                     pass
                 setattr(self, attr, None)
+        # Persist any runtime-learning updates made since the last save.
+        try:
+            if not self.training_active and getattr(self.model_service, "online_updates", 0) > 0:
+                self._save_weights_after_typing_cycle()
+        except Exception:  # noqa: BLE001 - closing must never fail
+            pass
         try:
             self.destroy()
         except Exception:  # noqa: BLE001
             pass
+
+    def _set_readonly_text(self, widget: tk.Text, text: str) -> None:
+        """Safely replace the contents of a read-only Text widget."""
+        was_disabled = str(widget.cget("state")) == "disabled"
+        if was_disabled:
+            widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", str(text))
+        if was_disabled:
+            widget.configure(state="disabled")
 
 
 def _run_app() -> int:
@@ -2991,361 +2528,3 @@ def _run_app() -> int:
     app = TypeBoardApp()
     app.mainloop()
     return 0
-    # ------- Knowledge Base Manager internal methods -----------------------
-
-    def _kb_path(self) -> Path:
-        """Return the user-editable knowledge base JSON path."""
-        return self.paths.user_knowledge_base
-
-    def _load_kb_into_tree(self, search: str = "") -> None:
-        """Populate the KB tree from the user knowledge base JSON."""
-        try:
-            kb = KnowledgeBase.load(self._kb_path())
-            # Collect all terms from all categories
-            rows: list[tuple[str, str, int, str]] = []
-            for cat in kb.categories:
-                for term in cat.terms:
-                    rows.append((term, cat.label, cat.severity, cat.default_action))
-            # Filter by search if provided
-            if search:
-                s = search.lower()
-                rows = [r for r in rows if s in r[0].lower() or s in r[1].lower()]
-            # Clear and repopulate
-            for i in self.kb_tree.get_children():
-                self.kb_tree.delete(i)
-            for word, cat_label, sev, action in rows:
-                self.kb_tree.insert("", "end", values=(word, cat_label, sev, action))
-            self.kb_status_var.set(f"Loaded {len(rows)} word/phrase entries from knowledge base.")
-        except Exception as exc:  # noqa: BLE001 - show friendly error
-            self.kb_status_var.set(f"Could not load knowledge base: {exc}")
-            self.kb_error_var.set(str(exc))
-            self.kb_error_label.grid()
-
-    def _on_kb_select(self, _event: tk.Event | None = None) -> None:
-        """Enable/disable edit/delete and show detail readout for the selected entry."""
-        selection = self.kb_tree.selection()
-        if not selection:
-            self.kb_add_button.state(["!disabled"])
-            self.kb_edit_button.state(["disabled"])
-            self.kb_delete_button.state(["disabled"])
-            self.kb_word_var.set("â€”")
-            self.kb_cat_var.set("â€”")
-            self.kb_sev_var.set("â€”")
-            self.kb_act_var.set("â€”")
-            return
-        item = selection[0]
-        values = self.kb_tree.item(item, "values")
-        if values:
-            word, cat_label, sev, action = values
-            self.kb_word_var.set(word)
-            self.kb_cat_var.set(cat_label or "â€”")
-            self.kb_sev_var.set(str(sev) if sev is not None else "â€”")
-            self.kb_act_var.set(action or "â€”")
-            self.kb_add_button.state(["disabled"])
-            self.kb_edit_button.state(["!disabled"])
-            self.kb_delete_button.state(["!disabled"])
-
-    def _on_kb_search(self, event: tk.Event | None = None) -> None:
-        self._load_kb_into_tree(search=self.kb_search_var.get())
-
-    def _on_kb_add_clicked(self) -> None:
-        """Open a simple add-word dialog and persist the new entry."""
-        dialog = tk.Toplevel(self)
-        dialog.title("Add Word / Phrase")
-        dialog.geometry("360x280")
-        dialog.resizable(False, False)
-        dialog.transient(self)
-        dialog.grab_set()
-
-        form = ttk.Frame(dialog, padding=12)
-        form.grid(row=0, column=0, sticky="nsew")
-        form.columnconfigure(1, weight=1)
-
-        ttk.Label(form, text="Word / Phrase:").grid(row=0, column=0, sticky="w", pady=2)
-        word_var = tk.StringVar()
-        ttk.Entry(form, textvariable=word_var).grid(row=0, column=1, sticky="ew", pady=2)
-
-        ttk.Label(form, text="Category Label:").grid(row=1, column=0, sticky="w", pady=2)
-        cat_var = tk.StringVar(value="profanity")
-        ttk.Entry(form, textvariable=cat_var).grid(row=1, column=1, sticky="ew", pady=2)
-
-        ttk.Label(form, text="Severity (1-5):").grid(row=2, column=0, sticky="w", pady=2)
-        sev_var = tk.StringVar(value="1")
-        ttk.Entry(form, textvariable=sev_var, width=6).grid(row=2, column=1, sticky="w", pady=2)
-
-        ttk.Label(form, text="Action (WARN/BLOCK):").grid(row=3, column=0, sticky="w", pady=2)
-        act_var = tk.StringVar(value="WARN")
-        act_combo = ttk.Combobox(form, textvariable=act_var, values=["WARN", "BLOCK"], state="readonly", width=10)
-        act_combo.grid(row=3, column=1, sticky="w", pady=2)
-
-        def do_add() -> None:
-            w = word_var.get().strip()
-            c = cat_var.get().strip()
-            try:
-                s = int(sev_var.get())
-            except ValueError:
-                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
-                return
-            if not (1 <= s <= 5):
-                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
-                return
-            a = act_var.get().strip().upper()
-            if a not in ("WARN", "BLOCK"):
-                messagebox.showerror("Invalid action", "Action must be WARN or BLOCK.", parent=dialog)
-                return
-            if not w:
-                messagebox.showerror("Missing word", "Please enter a word or phrase.", parent=dialog)
-                return
-            # Persist to knowledge base JSON
-            try:
-                ok = self._kb_add_term(w, c, s, a)
-                if ok:
-                    self._load_kb_into_tree()
-                    self._on_kb_select()  # refresh detail display
-                    dialog.destroy()
-                else:
-                    messagebox.showerror("Add failed", "Could not add term to knowledge base.", parent=dialog)
-            except Exception as exc:  # noqa: BLE001
-                messagebox.showerror("Error", f"Failed to add word: {exc}", parent=dialog)
-                _logger.exception("KB add term failed")
-
-        btns = ttk.Frame(form)
-        btns.grid(row=4, column=0, columnspan=2, pady=12)
-        btns.columnconfigure((0, 1), weight=1)
-        ttk.Button(btns, text="Add", command=do_add).grid(row=0, column=0, padx=6, sticky="ew")
-        ttk.Button(btns, text="Cancel", command=dialog.destroy).grid(row=0, column=1, padx=6, sticky="ew")
-
-    def _kb_add_term(self, term: str, category: str, severity: int, action: str) -> bool:
-        """Add a term to the user knowledge base JSON. Returns True on success."""
-        try:
-            kb = KnowledgeBase.load(self._kb_path())
-        except Exception as exc:
-            _logger.exception("Failed to load KB for add")
-            return False
-
-        # Ensure the category exists; if not, create a minimal one
-        cat_id = category.lower().replace(" ", "_")[:20] or "profanity"
-        category_found = False
-        for cat in kb.categories:
-            if cat.label.lower() == category.lower() or cat.id == cat_id:
-                category_found = True
-                break
-        if not category_found:
-            # Add a new category
-            new_cat = Category(
-                id=cat_id,
-                label=category,
-                description=f"User-added category: {category}",
-                severity=severity,
-                default_action=action,
-                terms=[term],
-            )
-            kb.categories.append(new_cat)
-        else:
-            # Add term to existing category (avoid duplicates)
-            for cat in kb.categories:
-                if cat.label.lower() == category.lower() or cat.id == cat_id:
-                    if term not in cat.terms:
-                        cat.terms.append(term)
-                    break
-
-        # Save back atomically
-        try:
-            # Write to a temp file first, then rename
-            tmp_path = self._kb_path().with_suffix(".json.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(kb.to_dict(), f, indent=2, ensure_ascii=False)
-                f.write("\n")
-            os.replace(tmp_path, self._kb_path())
-            # Reload the inference engine and graph
-            self.knowledge_service.reload()
-            return True
-        except Exception as exc:  # noqa: BLE001
-            _logger.exception("Failed to save knowledge base after add")
-            return False
-
-    def _on_kb_edit_clicked(self) -> None:
-        """Open an edit dialog for the selected word's severity/category."""
-        selection = self.kb_tree.selection()
-        if not selection:
-            return
-        item = selection[0]
-        values = self.kb_tree.item(item, "values")
-        if not values:
-            return
-        word, old_cat, old_sev, old_act = values
-
-        dialog = tk.Toplevel(self)
-        dialog.title("Edit Word / Phrase")
-        dialog.geometry("360x280")
-        dialog.resizable(False, False)
-        dialog.transient(self)
-        dialog.grab_set()
-
-        form = ttk.Frame(dialog, padding=12)
-        form.grid(row=0, column=0, sticky="nsew")
-        form.columnconfigure(1, weight=1)
-
-        ttk.Label(form, text="Word / Phrase:").grid(row=0, column=0, sticky="w", pady=2)
-        word_var = tk.StringVar(value=word)
-        w_entry = ttk.Entry(form, textvariable=word_var, state="readonly")
-        w_entry.grid(row=0, column=1, sticky="ew", pady=2)
-
-        ttk.Label(form, text="Category Label:").grid(row=1, column=0, sticky="w", pady=2)
-        cat_var = tk.StringVar(value=old_cat)
-        ttk.Entry(form, textvariable=cat_var).grid(row=1, column=1, sticky="ew", pady=2)
-
-        ttk.Label(form, text="Severity (1-5):").grid(row=2, column=0, sticky="w", pady=2)
-        sev_var = tk.StringVar(value=str(old_sev))
-        ttk.Entry(form, textvariable=sev_var, width=6).grid(row=2, column=1, sticky="w", pady=2)
-
-        ttk.Label(form, text="Action (WARN/BLOCK):").grid(row=3, column=0, sticky="w", pady=2)
-        act_var = tk.StringVar(value=old_act)
-        act_combo = ttk.Combobox(form, textvariable=act_var, values=["WARN", "BLOCK"], state="readonly", width=10)
-        act_combo.grid(row=3, column=1, sticky="w", pady=2)
-
-        def do_edit() -> None:
-            w = word_var.get().strip()
-            c = cat_var.get().strip()
-            try:
-                s = int(sev_var.get())
-            except ValueError:
-                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
-                return
-            if not (1 <= s <= 5):
-                messagebox.showerror("Invalid severity", "Severity must be an integer 1â€“5.", parent=dialog)
-                return
-            a = act_var.get().strip().upper()
-            if a not in ("WARN", "BLOCK"):
-                messagebox.showerror("Invalid action", "Action must be WARN or BLOCK.", parent=dialog)
-                return
-            # Persist the edit
-            try:
-                ok = self._kb_edit_term(w, old, c, s, a)
-                if ok:
-                    self._load_kb_into_tree()
-                    self._on_kb_select()
-                    dialog.destroy()
-                else:
-                    messagebox.showerror("Edit failed", "Could not edit term in knowledge base.", parent=dialog)
-            except Exception as exc:  # noqa: BLE001
-                messagebox.showerror("Error", f"Failed to edit word: {exc}", parent=dialog)
-                _logger.exception("KB edit term failed")
-
-        btns = ttk.Frame(form)
-        btns.grid(row=4, column=0, columnspan=2, pady=12)
-        btns.columnconfigure((0, 1), weight=1)
-        ttk.Button(btns, text="Save", command=do_edit).grid(row=0, column=0, padx=6, sticky="ew")
-        ttk.Button(btns, text="Cancel", command=dialog.destroy).grid(row=0, column=1, padx=6, sticky="ew")
-
-    def _kb_edit_term(self, term: str, old_term: str, category: str, severity: int, action: str) -> bool:
-        """Edit a term in the user knowledge base JSON. Returns True on success."""
-        try:
-            kb = KnowledgeBase.load(self._kb_path())
-        except Exception as exc:
-            _logger.exception("Failed to load KB for edit")
-            return False
-
-        # Find and update the term
-        found = False
-        for cat in kb.categories:
-            if term in cat.terms:
-                # If term matches old_term, update in-place; otherwise move it
-                if old_term and term != old_term:
-                    # Remove from old position and re-add with new context
-                    cat.terms.remove(term)
-                    if term not in cat.terms:
-                        cat.terms.append(term)
-                found = True
-                # Update category fields if they differ
-                if cat.label.lower() != category.lower():
-                    cat.label = category
-                if cat.severity != severity:
-                    cat.severity = severity
-                if cat.default_action != action:
-                    cat.default_action = action
-                break
-
-        if not found:
-            # Try adding as new if not found
-            return self._kb_add_term(term, category, severity, action)
-
-        # Save back atomically
-        try:
-            tmp_path = self._kb_path().with_suffix(".json.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(kb.to_dict(), f, indent=2, ensure_ascii=False)
-                f.write("\n")
-            os.replace(tmp_path, self._kb_path())
-            # Reload the inference engine and graph
-            self.knowledge_service.reload()
-            return True
-        except Exception as exc:  # noqa: BLE001
-            _logger.exception("Failed to save knowledge base after edit")
-            return False
-
-    def _on_kb_delete_clicked(self) -> None:
-        """Delete the selected word/phrase from the knowledge base."""
-        selection = self.kb_tree.selection()
-        if not selection:
-            return
-        item = selection[0]
-        values = self.kb_tree.item(item, "values")
-        if not values:
-            return
-        word, cat_label, sev, action = values
-
-        if not messagebox.askyesno(
-            "Delete Word / Phrase",
-            f"Are you sure you want to delete {word} from the knowledge base?",
-            parent=self,
-        ):
-            return
-
-        try:
-            kb = KnowledgeBase.load(self._kb_path())
-            removed = False
-            for cat in kb.categories:
-                if word in cat.terms:
-                    cat.terms.remove(word)
-                    if not cat.terms:
-                        # Remove empty category
-                        kb.categories.remove(cat)
-                    removed = True
-                    break
-
-            if not removed:
-                _logger.warning("Attempted to delete '%s' but term not found in KB", word)
-                self.kb_status_var.set(f'Term "{word}" not found in knowledge base.')
-                return
-
-            # Save back atomically
-            tmp_path = self._kb_path().with_suffix(".json.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(kb.to_dict(), f, indent=2, ensure_ascii=False)
-                f.write("\n")
-            os.replace(tmp_path, self._kb_path())
-            # Reload the inference engine and graph
-            self.knowledge_service.reload()
-            self._load_kb_into_tree()
-            self._on_kb_select()  # clear detail display
-            self.kb_status_var.set(f'Deleted "{word}" from knowledge base.')
-        except Exception as exc:  # noqa: BLE001
-            _logger.exception("Failed to delete term from knowledge base")
-            self.kb_status_var.set(f"Failed to delete term: {exc}")
-
-    def _on_kb_reload_clicked(self) -> None:
-        """Reload the knowledge base from the user JSON file."""
-        try:
-            ok = self.knowledge_service.reload()
-            if ok:
-                self._load_kb_into_tree()
-                self._on_kb_select()
-                self.kb_status_var.set("Knowledge base reloaded successfully.")
-            else:
-                self.kb_status_var.set(f"Reload failed: {self.knowledge_service.error or 'unknown error'}")
-        except Exception as exc:  # noqa: BLE001
-            _logger.exception("KB reload failed")
-            self.kb_status_var.set(f"Reload failed: {exc}")
-
-    # ------- End Knowledge Base Manager internal methods ---------------

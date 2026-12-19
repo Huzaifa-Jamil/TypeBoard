@@ -24,15 +24,18 @@ import numpy as np
 
 import ai
 from ai import (
+    ARCHITECTURE,
     MODEL_LEGACY_NPZ_NAME,
     MODEL_META_NAME,
     MODEL_WEIGHTS_NAME,
     ModelLoadError,
+    NeuralLanguageModel,
     NextWordPredictor,
     Prediction,
     Trainer,
     TrainingConfig,
     TrainingResult,
+    Vocabulary,
 )
 from app.paths import AppPaths
 from app.settings import Settings
@@ -310,27 +313,59 @@ class ModelService:
         return self.load(top_k=top_k)
 
     # -------------------------------------------------------------- prediction
+    @staticmethod
+    def _last_word_token(
+        predictor: NextWordPredictor, text: str | Sequence[str] | None
+    ) -> str | None:
+        """Return the word token currently being typed (last token), if any."""
+        try:
+            if text is None:
+                tokens: list[str] = []
+            elif isinstance(text, str):
+                tokens = predictor.tokenizer.tokenize(text)
+            else:
+                tokens = [str(token) for token in text]
+        except Exception:  # noqa: BLE001 - never break prediction
+            return None
+        if not tokens:
+            return None
+        last = tokens[-1]
+        return last if ai.is_word_token(last) else None
+
     def predict(
         self,
         text: str | Sequence[str] | None,
         top_k: int | None = None,
     ) -> list[Prediction]:
-        """Return word-only next-word suggestions, or ``[]`` on any failure."""
+        """Return word-only next-word suggestions, or ``[]`` on any failure.
+
+        The word currently being typed is never suggested back, so typing
+        ``huzaifa`` cannot propose ``huzaifa`` as the next word.
+        """
         with self._lock:
             predictor = self.predictor
         if predictor is None:
             return []
         k = self._safe_top_k(top_k, default=getattr(predictor, "top_k", None))
         try:
-            raw_predictions = predictor.predict(text, top_k=k)
+            excluded_word = self._last_word_token(predictor, text)
+            # Request one extra candidate so the exclusion still leaves k
+            # suggestions whenever the model has enough words.
+            request_k = k + 1 if excluded_word is not None else k
+            raw_predictions = predictor.predict(text, top_k=request_k)
             suggestions: list[Prediction] = []
             for item in raw_predictions:
                 word = getattr(item, "word", None)
                 # Defensive filter: suppression of special/punctuation tokens
                 # is already guaranteed by the predictor's word-token ranking.
-                if isinstance(word, str) and ai.is_word_token(word):
-                    suggestions.append(item)
-            return suggestions[:k]
+                if not isinstance(word, str) or not ai.is_word_token(word):
+                    continue
+                if excluded_word is not None and word.casefold() == excluded_word.casefold():
+                    continue
+                suggestions.append(item)
+                if len(suggestions) >= k:
+                    break
+            return suggestions
         except Exception as exc:
             _logger.exception(
                 "Next-word prediction failed; returning no suggestions: %s", exc
@@ -545,6 +580,94 @@ class ModelService:
                     )
 
     # -------------------------------------------------------- runtime learning
+    def start_fresh_personal_model(self) -> NextWordPredictor:
+        """Replace the active model with an empty one that learns from typing.
+
+        The vocabulary starts with only the reserved special tokens.  Every
+        word typed afterwards is added by :meth:`online_train_on_tokens`, so
+        the network gradually adapts to one individual's vocabulary and typing
+        patterns.  The fresh artifacts are saved to the user models directory.
+        """
+        config = TrainingConfig.from_mapping(self.settings.model_config)
+        vocabulary = Vocabulary([])
+        model = NeuralLanguageModel(
+            vocab_size=len(vocabulary),
+            context_length=config.context_length,
+            embedding_dim=config.embedding_dim,
+            hidden_dim=config.hidden_dim,
+            seed=config.seed,
+        )
+        metadata: dict[str, Any] = {
+            "architecture": ARCHITECTURE,
+            "context_length": config.context_length,
+            "embedding_dim": config.embedding_dim,
+            "hidden_dim": config.hidden_dim,
+            "vocab_size": len(vocabulary),
+            "parameter_count": model.parameter_count,
+            "weights_format": "text",
+            "config": config.to_dict(),
+            "metrics": {},
+            "history": {},
+            "fresh_personal_model": True,
+        }
+        with self._lock:
+            self.predictor = NextWordPredictor(
+                model,
+                vocabulary,
+                top_k=self._configured_top_k(),
+                metadata=metadata,
+            )
+            self.metadata = dict(metadata)
+            self._context_length = config.context_length
+            self._online_updates = 0
+            self.error = None
+            self.warning = None
+        self.save_active_weights(include_bundled_models=False)
+        _logger.info(
+            "Started a fresh personal model with an empty vocabulary "
+            "(context_length=%d).",
+            config.context_length,
+        )
+        return self.predictor
+
+    def _ensure_online_token(self, predictor: NextWordPredictor, token: str) -> int:
+        """Return ``token``'s id, growing the vocabulary/model when it is new.
+
+        Online learning must be able to learn words the trained model has never
+        seen.  Previously unknown words were skipped, so typing them produced
+        no gradient update at all.  Growing keeps every parameter shape valid:
+        a zero embedding row is appended to ``E`` and a zero column/entry to
+        ``W2``/``b2``; the next gradient step fills them in.
+        """
+        vocabulary = predictor.vocabulary
+        token_id = vocabulary.stoi.get(token)
+        if token_id is not None:
+            return token_id
+
+        model = predictor.model
+        new_id = len(vocabulary.itos)
+        vocabulary.itos.append(token)
+        vocabulary.stoi[token] = new_id
+        vocabulary.counts.setdefault(token, 1)
+
+        embedding = model.params["E"]
+        model.params["E"] = np.vstack(
+            [embedding, np.zeros((1, embedding.shape[1]), dtype=embedding.dtype)]
+        )
+        weights = model.params["W2"]
+        model.params["W2"] = np.hstack(
+            [weights, np.zeros((weights.shape[0], 1), dtype=weights.dtype)]
+        )
+        bias = model.params["b2"]
+        model.params["b2"] = np.concatenate(
+            [bias, np.zeros(1, dtype=bias.dtype)]
+        )
+        model.vocab_size = new_id + 1
+        # The predictor caches word ids for suggestion filtering.
+        predictor._word_ids = tuple(vocabulary.word_ids)
+        _logger.info("Extended online vocabulary with new word %r (id=%d)", token, new_id)
+        return new_id
+
     def online_train_on_tokens(
         self,
         tokens: Sequence[str],
@@ -554,8 +677,11 @@ class ModelService:
     ) -> int:
         """Apply single-step SGD updates for newly completed word tokens.
 
-        Returns the number of gradient updates applied. Never raises into GUI
-        handlers; invalid or non-finite steps are skipped and logged.
+        Words outside the current vocabulary are added to it (and to the
+        model's embedding/output layers) before their update, so typing new
+        words really does change the weights.  Returns the number of gradient
+        updates applied.  Never raises into GUI handlers; invalid or
+        non-finite steps are skipped and logged.
         """
         with self._lock:
             predictor = self.predictor
@@ -581,12 +707,10 @@ class ModelService:
                 token = tokens[idx]
                 if not isinstance(token, str) or not ai.is_word_token(token):
                     continue
-                target_id = vocab.stoi.get(token, vocab.unk_id)
-                if target_id == vocab.unk_id:
-                    continue
-                ctx_tokens = tokens[max(0, idx - ctx_len) : idx]
-                ctx_ids = predictor._context_window(ctx_tokens)
                 try:
+                    target_id = self._ensure_online_token(predictor, token)
+                    ctx_tokens = tokens[max(0, idx - ctx_len) : idx]
+                    ctx_ids = predictor._context_window(ctx_tokens)
                     x = np.asarray([ctx_ids], dtype=np.int64)
                     y = np.asarray([target_id], dtype=np.int64)
                     _loss, grads = model.loss_and_gradients(x, y)

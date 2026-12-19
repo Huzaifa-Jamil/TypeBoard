@@ -80,7 +80,7 @@ class TypeBoardGuiSmokeTests(unittest.TestCase):
 
     def test_tabs_loaded_and_model_ready(self) -> None:
         tabs = self.app.notebook.tabs()
-        self.assertEqual(len(tabs), 5)
+        self.assertEqual(len(tabs), 4)
         self.assertTrue(self.app.model_service.is_loaded)
         self.assertIsNotNone(self.app.knowledge_service.graph)
 
@@ -103,6 +103,24 @@ class TypeBoardGuiSmokeTests(unittest.TestCase):
         self.app.keyboard.press("BACKSPACE")
         self.app.clear_message()
         self.assertEqual(self.app.get_message(), "")
+
+    def test_kb_manager_populates_adds_and_deletes_terms(self) -> None:
+        self.assertGreater(len(self.app.kb_tree.get_children()), 0)
+
+        self.assertTrue(self.app._kb_add_term("zz_regression_word", "Profanity", 2, "WARN"))
+        rows = [self.app.kb_tree.item(i, "values") for i in self.app.kb_tree.get_children()]
+        self.assertIn("zz_regression_word", [row[0] for row in rows])
+
+        item = [
+            i
+            for i in self.app.kb_tree.get_children()
+            if self.app.kb_tree.item(i, "values")[0] == "zz_regression_word"
+        ][0]
+        self.app.kb_tree.selection_set(item)
+        with patch("app.application.messagebox.askyesno", return_value=True):
+            self.app._on_kb_delete_clicked()
+        rows = [self.app.kb_tree.item(i, "values") for i in self.app.kb_tree.get_children()]
+        self.assertNotIn("zz_regression_word", [row[0] for row in rows])
 
     def test_check_message_allow_and_block_and_graph_highlight(self) -> None:
         self.app.composition.insert("1.0", "Hello, how are you today?")

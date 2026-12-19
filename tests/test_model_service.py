@@ -321,6 +321,66 @@ class ModelServiceTests(unittest.TestCase):
         self.assertEqual([p.word for p in self.service.predict("x")], ["cat"])
 
     # --------------------------------------------------------------- training
+    def test_online_training_learns_words_missing_from_vocabulary(self) -> None:
+        self.service.train(self.corpus_path, epochs=1)
+        predictor = self.service.predictor
+        self.assertIsNotNone(predictor)
+        vocabulary = predictor.vocabulary
+        model = predictor.model
+        new_word = "zorblatt"
+        self.assertNotIn(new_word, vocabulary)
+
+        old_embedding_shape = model.params["E"].shape
+        old_output_shape = model.params["W2"].shape
+        old_bias_shape = model.params["b2"].shape
+
+        steps = self.service.online_train_on_tokens(["the", "cat", new_word], start_index=2)
+        self.assertEqual(steps, 1)
+        self.assertEqual(self.service.online_updates, 1)
+        self.assertIn(new_word, vocabulary)
+        self.assertEqual(model.vocab_size, len(vocabulary))
+        self.assertEqual(model.params["E"].shape, (old_embedding_shape[0] + 1, old_embedding_shape[1]))
+        self.assertEqual(model.params["W2"].shape, (old_output_shape[0], old_output_shape[1] + 1))
+        self.assertEqual(model.params["b2"].shape, (old_bias_shape[0] + 1,))
+
+        predictions = self.service.predict("the cat")
+        self.assertTrue(all(is_word_token(item.word) for item in predictions))
+
+        # The grown model must save and load back with the new vocabulary.
+        self.service.save_weights_to_user_dir()
+        self.assertTrue(self.service.load())
+        self.assertIn(new_word, self.service.predictor.vocabulary)
+
+    def test_predict_never_suggests_the_word_being_typed(self) -> None:
+        self.service.train(self.corpus_path, epochs=1)
+        baseline = self.service.predict("the cat", top_k=1)
+        self.assertTrue(baseline)
+        current = baseline[0].word
+
+        suggestions = self.service.predict(f"the cat {current}", top_k=5)
+        self.assertNotIn(current, [item.word for item in suggestions])
+
+    def test_fresh_personal_model_starts_empty_and_grows_while_typing(self) -> None:
+        predictor = self.service.start_fresh_personal_model()
+        self.assertEqual(len(predictor.vocabulary), 3)  # special tokens only
+        self.assertEqual(predictor.vocabulary.word_tokens, [])
+        self.assertEqual(self.service.predict("hello"), [])
+
+        typed = ["hello", "huzaifa", "how", "are"]
+        steps = self.service.online_train_on_tokens(typed, start_index=0)
+        self.assertEqual(steps, len(typed))
+        self.assertEqual(predictor.vocabulary.word_tokens, typed)
+        self.assertEqual(predictor.model.vocab_size, len(predictor.vocabulary))
+
+        suggestions = self.service.predict("hello huzaifa ", top_k=5)
+        self.assertNotIn("huzaifa", [item.word for item in suggestions])
+
+        # The personal model is persisted and reloadable.
+        self.service.save_weights_to_user_dir()
+        self.assertTrue((self.paths.user_models_dir / MODEL_WEIGHTS_NAME).is_file())
+        self.assertTrue(self.service.load())
+        self.assertIn("huzaifa", self.service.predictor.vocabulary)
+
     def test_train_tiny_corpus_saves_text_artifacts_and_reloads(self) -> None:
         events: list[dict] = []
         result = self.service.train(self.corpus_path, progress_callback=events.append)

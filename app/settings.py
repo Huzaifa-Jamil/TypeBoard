@@ -30,7 +30,7 @@ BUILTIN_DEFAULTS: dict[str, Any] = {
         "seed": 42,
     },
     "prediction": {
-        "top_k": 3,
+        "top_k": 5,
         "context_length_min": 1,
         "context_length_max": 8,
         "top_k_min": 1,
@@ -93,7 +93,7 @@ def validate_settings(settings: dict[str, Any], defaults: dict[str, Any]) -> dic
 
     cleaned = {
         "context_length": as_int("context_length", settings.get("context_length", 3), context_min, context_max),
-        "top_k": as_int("top_k", settings.get("top_k", 3), topk_min, topk_max),
+        "top_k": as_int("top_k", settings.get("top_k", 5), topk_min, topk_max),
         "warn_min_severity": as_int("warn_min_severity", settings.get("warn_min_severity", 1), 1, 5),
         "block_min_severity": as_int(
             "block_min_severity", settings.get("block_min_severity", 4), 1, 5
@@ -110,7 +110,7 @@ class Settings:
 
     defaults: dict[str, Any]
     context_length: int = 3
-    top_k: int = 3
+    top_k: int = 5
     warn_min_severity: int = 1
     block_min_severity: int = 4
     _paths: AppPaths | None = field(default=None, repr=False)
@@ -162,7 +162,7 @@ def load_settings(paths: AppPaths) -> Settings:
     moderation_default = defaults.get("moderation", {})
     merged = {
         "context_length": raw_user.get("context_length", model_default.get("context_length", 3)),
-        "top_k": raw_user.get("top_k", prediction_default.get("top_k", 3)),
+        "top_k": raw_user.get("top_k", prediction_default.get("top_k", 5)),
         "warn_min_severity": raw_user.get(
             "warn_min_severity", moderation_default.get("warn_min_severity", 1)
         ),

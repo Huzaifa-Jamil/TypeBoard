@@ -264,7 +264,7 @@ class ValidateSettingsTests(unittest.TestCase):
             cleaned,
             {
                 "context_length": 3,
-                "top_k": 3,
+                "top_k": 5,
                 "warn_min_severity": 1,
                 "block_min_severity": 4,
             },
@@ -329,7 +329,7 @@ class SettingsPersistenceTests(TempUserDirMixin):
         config = load_default_config(self._paths())
         self.assertEqual(config["app_name"], "TypeBoard")
         self.assertEqual(config["model"]["context_length"], 3)
-        self.assertEqual(config["prediction"]["top_k"], 3)
+        self.assertEqual(config["prediction"]["top_k"], 5)
 
     def test_default_config_falls_back_when_bundle_config_missing_or_corrupt(self) -> None:
         missing_bundle = self.temp_root / "no-config-bundle"
@@ -346,7 +346,7 @@ class SettingsPersistenceTests(TempUserDirMixin):
     def test_load_settings_without_file_uses_config_defaults(self) -> None:
         settings = load_settings(self._paths())
         self.assertEqual(settings.context_length, 3)
-        self.assertEqual(settings.top_k, 3)
+        self.assertEqual(settings.top_k, 5)
         self.assertEqual(settings.warn_min_severity, 1)
         self.assertEqual(settings.block_min_severity, 4)
         self.assertEqual(settings.defaults["app_name"], "TypeBoard")
@@ -404,7 +404,7 @@ class SettingsPersistenceTests(TempUserDirMixin):
         settings = load_settings(paths)
         self.assertEqual(
             (settings.context_length, settings.top_k, settings.warn_min_severity, settings.block_min_severity),
-            (3, 3, 1, 4),
+            (3, 5, 1, 4),
         )
 
     def test_out_of_range_settings_falls_back_to_defaults(self) -> None:
@@ -419,7 +419,7 @@ class SettingsPersistenceTests(TempUserDirMixin):
                 paths.settings_file.write_text(json.dumps(payload), encoding="utf-8")
                 settings = load_settings(paths)
                 self.assertEqual(settings.context_length, 3)
-                self.assertEqual(settings.top_k, 3)
+                self.assertEqual(settings.top_k, 5)
                 self.assertEqual(settings.warn_min_severity, 1)
                 self.assertEqual(settings.block_min_severity, 4)
 
@@ -429,7 +429,7 @@ class SettingsPersistenceTests(TempUserDirMixin):
         paths.settings_file.write_text("[1, 2, 3]", encoding="utf-8")
         settings = load_settings(paths)
         self.assertEqual(settings.context_length, 3)
-        self.assertEqual(settings.top_k, 3)
+        self.assertEqual(settings.top_k, 5)
 
     def test_json_null_settings_file_falls_back_to_defaults(self) -> None:
         paths = self._paths()
